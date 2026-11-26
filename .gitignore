@@ -1,7 +1,6 @@
-# Personal Rekordbox library and sample audio: never public.
-/recordbox/
-*.zip
-*.m4a
-*.db
-*.mkv
 /build/
+# Test material and prepared files stay out of the repo.
+*.a3mkv
+*.a3events.json
+*.mkv
+*.zip

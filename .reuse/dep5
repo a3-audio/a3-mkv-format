@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: A3 Audio - A³ Tunes
+Upstream-Name: A3 Audio - A³ Library
 Upstream-Contact: A3 Audio <contact@a3-audio.com>
-Source: https://github.com/a3-audio/a3-tunes
+Source: https://github.com/a3-audio/a3-library
 Comment: https://a3-audio.com
 
 Files: *

@@ -1,15 +1,9 @@
-# A³ Tunes
+# A³ Library
 
-Track preparation for the A³ system, the counterpart to Pioneer's rekordbox: it makes
-the files StemDeck plays. It runs on the laptop; the rig only plays what it prepared.
-
-Planned: stem separation, audio analysis (tempo, key, grid, phrases), editing of cues and
-A³ Motion events, rekordbox library import, streaming-service downloads, and
-ambisonic (all-round) and binaural encoding and decoding.
-
-Its file is the **`.a3mkv`**: a Matroska file holding the original stereo track, four
-stems and all metadata of a track. The format library `a3t/` (this repo) is the only reader
-and writer; a3-tunes and StemDeck both link it. `cli/` holds the `a3t` command-line tool.
+The shared base of the A³ system's track tools: the format library `a3t` for the **`.a3mkv`**
+file, a Matroska file holding the original stereo track, four stems and all metadata of a
+track, plus the `a3t` command-line tool (`cli/`). It is the only reader and writer of the
+format; StemDeck (reader only) and the A³ Tunes preparation app both link it.
 
 ## Build and test
 
@@ -56,4 +50,4 @@ goes beside the file in `<name>.a3events.json` (sidecar) until `a3t merge` takes
 
 ## Status
 
-The library and the CLI are done. The StemDeck reader and the a3-tunes app are the next plans.
+The library and the CLI are done. Next: StemDeck reads `.a3mkv` (reader target `a3t-read`), then the A³ Tunes app.
