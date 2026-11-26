@@ -18,6 +18,52 @@ namespace
             return p.bits_per_coded_sample;
         return av_get_bytes_per_sample ((AVSampleFormat) p.format) * 8;
     }
+
+    template <typename Sample, typename Scale>
+    void channelToFloat (const AVFrame& f, bool planar, int channel, int first, int count, float* out, Scale scale)
+    {
+        const auto* samples = reinterpret_cast<const Sample*> (planar ? f.extended_data[channel] : f.extended_data[0]);
+        const int stride = planar ? 1 : f.ch_layout.nb_channels;
+        const int offset = planar ? 0 : channel;
+        for (int i = 0; i < count; ++i)
+            out[i] = scale (samples[(first + i) * stride + offset]);
+    }
+
+    // One channel of a decoded frame as float, scaled exactly as libswresample scales it, which the
+    // reader does not link (a player should not carry it): integers / 2^(bits-1), unsigned 8 bit
+    // around 128. False for a sample format libav does not define.
+    bool toFloat (const AVFrame& f, int channel, int first, int count, float* out)
+    {
+        const auto format = (AVSampleFormat) f.format;
+        const bool planar = av_sample_fmt_is_planar (format) != 0;
+        switch (av_get_packed_sample_fmt (format))
+        {
+            case AV_SAMPLE_FMT_U8:
+                channelToFloat<uint8_t> (f, planar, channel, first, count, out,
+                                         [] (uint8_t v) { return (float) ((int) v - 0x80) * (1.0f / (1 << 7)); });
+                return true;
+            case AV_SAMPLE_FMT_S16:
+                channelToFloat<int16_t> (f, planar, channel, first, count, out,
+                                         [] (int16_t v) { return (float) v * (1.0f / (1 << 15)); });
+                return true;
+            case AV_SAMPLE_FMT_S32:
+                channelToFloat<int32_t> (f, planar, channel, first, count, out,
+                                         [] (int32_t v) { return (float) v * (1.0f / (1U << 31)); });
+                return true;
+            case AV_SAMPLE_FMT_S64:
+                channelToFloat<int64_t> (f, planar, channel, first, count, out,
+                                         [] (int64_t v) { return (float) v * (1.0f / (float) (UINT64_C (1) << 63)); });
+                return true;
+            case AV_SAMPLE_FMT_FLT:
+                channelToFloat<float> (f, planar, channel, first, count, out, [] (float v) { return v; });
+                return true;
+            case AV_SAMPLE_FMT_DBL:
+                channelToFloat<double> (f, planar, channel, first, count, out, [] (double v) { return (float) v; });
+                return true;
+            default:
+                return false;
+        }
+    }
 }
 
 struct TrackDecoder::Impl
@@ -26,7 +72,6 @@ struct TrackDecoder::Impl
     av::Codec codec;
     av::Packet packet { av_packet_alloc() };
     av::Frame frame { av_frame_alloc() };
-    av::Swr swr;
     int streamIndex = -1, rate = 0, numChannels = 0;
     juce::int64 length = 0;
 
@@ -37,7 +82,7 @@ struct TrackDecoder::Impl
     juce::int64 target = 0;
     bool flushed = false;
     bool alignFailed = false;                  // a seek could not be placed exactly
-    bool failed = false;                       // sticky: the stream could not be converted
+    bool failed = false;                       // sticky: a frame could not be converted
 
     bool init (const juce::File& file, int track)
     {
@@ -62,21 +107,7 @@ struct TrackDecoder::Impl
             return false;
         pending.assign ((size_t) numChannels, {});
         length = av::declaredLength (*format, stream);
-        return makeResampler();
-    }
-
-    // Always through swr, even at the same rate: it is what turns any sample format into planar float.
-    bool makeResampler()
-    {
-        AVChannelLayout layout;
-        if (av_channel_layout_copy (&layout, &codec->ch_layout) < 0)
-            return false;
-        SwrContext* raw = nullptr;
-        const auto result = swr_alloc_set_opts2 (&raw, &layout, AV_SAMPLE_FMT_FLTP, rate, &codec->ch_layout,
-                                                 codec->sample_fmt, rate, 0, nullptr);
-        av_channel_layout_uninit (&layout);
-        swr.reset (raw);
-        return result >= 0 && swr_init (swr.get()) >= 0;
+        return true;
     }
 
     int bufferedFrames() const { return (int) (pending[0].size() - pendingStart); }
@@ -95,36 +126,28 @@ struct TrackDecoder::Impl
         pendingStart = 0;
     }
 
-    void append (const std::vector<std::vector<float>>& chunk, int count)
+    // Stores the decoded frame as planar float, minus the frames a seek is skipping.
+    void convert (const AVFrame& in)
     {
+        if (in.ch_layout.nb_channels != numChannels)
+        {
+            failed = true;
+            return;
+        }
+        const auto dropped = (int) std::min<juce::int64> (skip, in.nb_samples);
+        skip -= dropped;
+        const auto count = in.nb_samples - dropped;
+        if (count <= 0)
+            return;
         compact();
         for (int c = 0; c < numChannels; ++c)
-            pending[(size_t) c].insert (pending[(size_t) c].end(), chunk[(size_t) c].begin(),
-                                        chunk[(size_t) c].begin() + count);
-    }
-
-    // Converts `in` (null = flush) and stores what comes out, minus the frames a seek is skipping.
-    void convert (const AVFrame* in)
-    {
-        const auto capacity = std::max (swr_get_out_samples (swr.get(), in != nullptr ? in->nb_samples : 0), 1);
-        std::vector<std::vector<float>> out ((size_t) numChannels, std::vector<float> ((size_t) capacity));
-        std::vector<uint8_t*> planes;
-        for (auto& c : out)
-            planes.push_back (reinterpret_cast<uint8_t*> (c.data()));
-        const auto got = swr_convert (swr.get(), planes.data(), capacity,
-                                      in != nullptr ? const_cast<const uint8_t**> (in->extended_data) : nullptr,
-                                      in != nullptr ? in->nb_samples : 0);
-        if (got < 0)
-            failed = true;
-        if (got <= 0)
-            return;
-        const auto dropped = (int) std::min<juce::int64> (skip, got);
-        skip -= dropped;
-        if (dropped >= got)
-            return;
-        for (auto& c : out)
-            c.erase (c.begin(), c.begin() + dropped);
-        append (out, got - dropped);
+        {
+            auto& channel = pending[(size_t) c];
+            const auto at = channel.size();
+            channel.resize (at + (size_t) count);
+            if (! toFloat (in, c, dropped, count, channel.data() + at))
+                failed = true;
+        }
     }
 
     // Where a decoded frame starts, in samples from the stream's start; -1 if it carries no timestamp.
@@ -148,7 +171,7 @@ struct TrackDecoder::Impl
             alignFailed = position < 0 ? target > 0 : position > target;
             skip = position >= 0 ? std::max<juce::int64> (target - position, 0) : 0;
         }
-        convert (frame.get());
+        convert (*frame);
     }
 
     // Hands every frame the decoder has ready to the converter.
@@ -168,7 +191,6 @@ struct TrackDecoder::Impl
         flushed = true;
         avcodec_send_packet (codec.get(), nullptr);
         receiveFrames();
-        convert (nullptr);
     }
 
     // One more packet's worth of audio into `pending`; false when nothing more will come.
@@ -209,8 +231,6 @@ struct TrackDecoder::Impl
         skip = 0;
         aligned = false;
         alignFailed = false;
-        if (! makeResampler())
-            return false;
         // Decode up to the first frame now: only its position says whether the target can be met.
         while (! aligned && decodeSome()) {}
         if (! aligned)

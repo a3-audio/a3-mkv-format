@@ -12,7 +12,6 @@ extern "C"
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
-#include <libswresample/swresample.h>
 }
 
 namespace a3t::av
@@ -21,13 +20,11 @@ struct FormatCloser { void operator() (AVFormatContext* c) const { avformat_clos
 struct CodecCloser  { void operator() (AVCodecContext* c) const  { avcodec_free_context (&c); } };
 struct PacketFree   { void operator() (AVPacket* p) const        { av_packet_free (&p); } };
 struct FrameFree    { void operator() (AVFrame* f) const         { av_frame_free (&f); } };
-struct SwrFree      { void operator() (SwrContext* s) const      { swr_free (&s); } };
 
 using Format = std::unique_ptr<AVFormatContext, FormatCloser>;
 using Codec = std::unique_ptr<AVCodecContext, CodecCloser>;
 using Packet = std::unique_ptr<AVPacket, PacketFree>;
 using Frame = std::unique_ptr<AVFrame, FrameFree>;
-using Swr = std::unique_ptr<SwrContext, SwrFree>;
 
 // Containers and muxers make libav warn about harmless things on every call; only errors may speak.
 inline void quietLogs()

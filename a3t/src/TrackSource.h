@@ -7,6 +7,18 @@
 
 #include <memory>
 
+extern "C"
+{
+#include <libswresample/swresample.h>
+}
+
+// Writer side only: the reader (a3t-read) does not link libswresample.
+namespace a3t::av
+{
+struct SwrFree { void operator() (SwrContext* s) const { swr_free (&s); } };
+using Swr = std::unique_ptr<SwrContext, SwrFree>;
+}
+
 namespace a3t
 {
 class TrackSource

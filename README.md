@@ -21,6 +21,15 @@ JOBS=2 ./test.sh          # builds the tests and the CLI, then runs the tests
 build/bin/a3t ...         # the CLI
 ```
 
+### Using the library from another project
+
+`a3t/` builds two static libraries: `a3t-read` (open, list and decode a file and apply its sidecar;
+links libavformat, libavcodec and libavutil only) and `a3t` (`a3t-read` plus writing, merging,
+rewriting and the seek benchmark; adds libswresample). A player such as StemDeck adds this
+directory with `-DA3T_LIBRARY_ONLY=ON` (no tests, no CLI) and links `a3t-read`. If it already
+compiles JUCE into a library target of its own, it names that target in `A3T_JUCE_TARGET`; the
+library then builds against it instead of its own `a3t-juce`, so the program carries one JUCE.
+
 ## The `a3t` tool
 
 ```sh

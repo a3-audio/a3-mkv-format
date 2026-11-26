@@ -5,6 +5,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstring>
+#include <utility>
+#include <vector>
+
 using namespace a3t;
 
 namespace
@@ -20,6 +25,132 @@ namespace
         for (int n; (n = d.read (planes.data(), 777)) > 0;)
             all.insert (all.end(), buf[0].begin(), buf[0].begin() + n);
         return all;
+    }
+
+    // A two-channel WAV of the given sample bytes (interleaved, little-endian) in any WAVE format.
+    juce::File writeRawWav (const juce::File& dir, const juce::String& name, int formatTag, int bits,
+                            const std::vector<char>& data)
+    {
+        constexpr int channels = 2, rate = 44100;
+        const int blockAlign = channels * bits / 8;
+        std::vector<char> out;
+        const auto put32 = [&out] (juce::uint32 v) { for (int i = 0; i < 4; ++i) out.push_back ((char) (v >> (8 * i))); };
+        const auto put16 = [&out] (juce::uint16 v) { for (int i = 0; i < 2; ++i) out.push_back ((char) (v >> (8 * i))); };
+        const auto putTag = [&out] (const char* t) { out.insert (out.end(), t, t + 4); };
+        putTag ("RIFF"); put32 ((juce::uint32) (36 + data.size())); putTag ("WAVE");
+        putTag ("fmt "); put32 (16); put16 ((juce::uint16) formatTag); put16 (channels);
+        put32 (rate); put32 ((juce::uint32) (rate * blockAlign));
+        put16 ((juce::uint16) blockAlign); put16 ((juce::uint16) bits);
+        putTag ("data"); put32 ((juce::uint32) data.size());
+        out.insert (out.end(), data.begin(), data.end());
+        const auto file = dir.getChildFile (name);
+        file.replaceWithData (out.data(), out.size());
+        return file;
+    }
+
+    template <typename T>
+    void putLittleEndian (std::vector<char>& out, T value, int bytes = (int) sizeof (T))
+    {
+        char raw[sizeof (T)];
+        std::memcpy (raw, &value, sizeof (T));
+        out.insert (out.end(), raw, raw + bytes);
+    }
+
+    // Decodes a two-channel file and checks every frame against the expected (left, right) pairs.
+    void expectFrames (const juce::File& f, const std::vector<std::pair<float, float>>& expected)
+    {
+        auto d = TrackDecoder::open (f, 0);
+        ASSERT_NE (d, nullptr);
+        ASSERT_EQ (d->channels(), 2);
+        std::vector<float> left (expected.size() + 4), right (expected.size() + 4);
+        float* planes[] = { left.data(), right.data() };
+        ASSERT_EQ (d->read (planes, (int) left.size()), (int) expected.size());
+        for (size_t n = 0; n < expected.size(); ++n)
+        {
+            EXPECT_EQ (left[n], expected[n].first) << n;
+            EXPECT_EQ (right[n], expected[n].second) << n;
+        }
+    }
+}
+
+// Every sample format libav's PCM decoders hand out, to planar float exactly as libswresample
+// scales it (integer / 2^(bits-1), unsigned 8 bit around 128), on both channels.
+TEST (Audio, DecoderConvertsEverySampleFormatExactly)
+{
+    TempDir t;
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const int v : { 0, 1, 127, 128, 200, 255 })
+        {
+            putLittleEndian (data, (juce::uint8) v);
+            putLittleEndian (data, (juce::uint8) (255 - v));
+            expected.emplace_back ((float) (v - 128) / 128.0f, (float) (127 - v) / 128.0f);
+        }
+        SCOPED_TRACE ("u8");
+        expectFrames (writeRawWav (t.dir, "u8.wav", 1, 8, data), expected);
+    }
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const int v : { -32768, -1, 0, 1, 12345, 32767 })
+        {
+            putLittleEndian (data, (juce::int16) v);
+            putLittleEndian (data, (juce::int16) -(v + 1));
+            expected.emplace_back ((float) v / 32768.0f, (float) -(v + 1) / 32768.0f);
+        }
+        SCOPED_TRACE ("s16");
+        expectFrames (writeRawWav (t.dir, "s16.wav", 1, 16, data), expected);
+    }
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const int v : { -8388608, -1, 0, 1, 1234567, 8388607 })
+        {
+            putLittleEndian (data, (juce::int32) v, 3);
+            putLittleEndian (data, (juce::int32) -(v + 1), 3);
+            expected.emplace_back ((float) v / 8388608.0f, (float) -(v + 1) / 8388608.0f);
+        }
+        SCOPED_TRACE ("s24");
+        expectFrames (writeRawWav (t.dir, "s24.wav", 1, 24, data), expected);
+    }
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const juce::int64 v : { (juce::int64) INT32_MIN, (juce::int64) -1, (juce::int64) 0, (juce::int64) 1,
+                                     (juce::int64) 123456789, (juce::int64) INT32_MAX })
+        {
+            putLittleEndian (data, (juce::int32) v);
+            putLittleEndian (data, (juce::int32) (-v - 1));
+            expected.emplace_back ((float) (juce::int32) v * (1.0f / 2147483648.0f),
+                                   (float) (juce::int32) (-v - 1) * (1.0f / 2147483648.0f));
+        }
+        SCOPED_TRACE ("s32");
+        expectFrames (writeRawWav (t.dir, "s32.wav", 1, 32, data), expected);
+    }
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const float v : { -1.0f, -0.25f, 0.0f, 0.1f, 0.999f, 1.5f })
+        {
+            putLittleEndian (data, v);
+            putLittleEndian (data, -v);
+            expected.emplace_back (v, -v);
+        }
+        SCOPED_TRACE ("f32");
+        expectFrames (writeRawWav (t.dir, "f32.wav", 3, 32, data), expected);
+    }
+    {
+        std::vector<char> data;
+        std::vector<std::pair<float, float>> expected;
+        for (const double v : { -1.0, -0.3, 0.0, 0.1, 0.123456789, 2.0 })
+        {
+            putLittleEndian (data, v);
+            putLittleEndian (data, -v);
+            expected.emplace_back ((float) v, (float) -v);
+        }
+        SCOPED_TRACE ("f64");
+        expectFrames (writeRawWav (t.dir, "f64.wav", 3, 64, data), expected);
     }
 }
 
