@@ -206,6 +206,7 @@ namespace
             request.data.revision = 1;
 
         request.original = fileArg (options.value ("--original"));
+        request.stems.resize (a3t::numStems);
         for (int s = 0; s < a3t::numStems; ++s)
             request.stems[(size_t) s] = fileArg (options.value ("--stem" + juce::String (s + 1)));
         if (options.has ("--cover"))

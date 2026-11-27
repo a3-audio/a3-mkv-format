@@ -25,6 +25,7 @@ namespace
     {
         WriteRequest r;
         r.original = writeTestWav (dir, "original.wav", sampleRate, channels, 16, length, 440.0);
+        r.stems.resize (numStems);
         for (int s = 0; s < numStems; ++s)
             r.stems[(size_t) s] = writeTestWav (dir, "stem" + juce::String (s) + ".wav", sampleRate, channels, 16,
                                                 length, 220.0 + 110.0 * s);
@@ -235,6 +236,8 @@ TEST (Reader, OneTrackFileHasNoStems)
     EXPECT_EQ (opened.layout.audioTracks, 1);
     EXPECT_EQ (opened.layout.stemCount(), 0);
     EXPECT_FALSE (opened.layout.hasStem (0));
+    EXPECT_EQ (opened.layout.sampleRate, 44100);
+    EXPECT_EQ (opened.layout.lengthFrames, 20000);
 }
 
 TEST (Reader, TwoStemFileHasStemsOneAndTwo)
