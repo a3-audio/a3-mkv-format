@@ -51,8 +51,8 @@ namespace a3t
     // data.track.audio is the file's (taken from it, not from data); data.revision is stored as given.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);
 
-    // The writer's own checks on an existing file: five audio tracks named Original, Stem 1..4, only the
-    // original flagged default, stems FLAC, all exactly as long as the original (decoded), and an a3t.json
+    // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
+    // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), and an a3t.json
     // attachment that reads as status ok. ok, or the first fault found.
     WriteResult verifyTrack (const juce::File&);
 }

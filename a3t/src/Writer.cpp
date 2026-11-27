@@ -19,17 +19,19 @@ namespace
         SourceInfo info;
         juce::int64 frames = 0;   // counted by decoding: a declared duration can be rounded
     };
-    using Inputs = std::array<Input, numTracks>;
+    using Inputs = std::vector<Input>;
+    constexpr int sourceCount = 1 + numStems;   // the writer still builds exactly five sources
 
     juce::String readInputs (const WriteRequest& request, Inputs& inputs)
     {
-        for (int i = 0; i < numTracks; ++i)
+        inputs.resize (sourceCount);
+        for (int i = 0; i < sourceCount; ++i)
         {
             const auto& file = i == 0 ? request.original : request.stems[(size_t) i - 1];
             const auto info = probeAudio (file);
             const auto frames = info ? countFrames (file) : std::nullopt;
             if (! frames)
-                return "cannot read " + trackNames[(size_t) i] + ": " + file.getFullPathName();
+                return "cannot read " + trackName (i) + ": " + file.getFullPathName();
             inputs[(size_t) i] = { file, *info, *frames };
         }
         return {};
@@ -44,7 +46,7 @@ namespace
     {
         juce::StringArray parts;
         for (size_t i = 0; i < inputs.size(); ++i)
-            parts.add (trackNames[i] + " " + juce::String (inputs[i].frames) + " frames at "
+            parts.add (trackName ((int) i) + " " + juce::String (inputs[i].frames) + " frames at "
                        + juce::String (inputs[i].info.sampleRate) + " Hz");
         return parts.joinIntoString (", ");
     }
@@ -125,11 +127,12 @@ namespace
     juce::String openSources (const Inputs& inputs, const ConvertTarget& convert, juce::int64 frames,
                               Sources& sources)
     {
+        sources.resize (inputs.size());
         for (size_t i = 0; i < inputs.size(); ++i)
         {
             sources[i] = sourceFor (inputs[i], i == 0, convert, frames);
             if (sources[i] == nullptr)
-                return "cannot prepare " + trackNames[i] + " from " + inputs[i].file.getFullPathName();
+                return "cannot prepare " + trackName ((int) i) + " from " + inputs[i].file.getFullPathName();
         }
         return {};
     }

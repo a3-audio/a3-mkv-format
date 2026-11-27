@@ -624,3 +624,116 @@ TEST (Writer, WritingOverASymlinkKeepsTheLinkAndTheMode)
     EXPECT_TRUE (noTemporaryIn (t.dir));
     EXPECT_TRUE (noTemporaryIn (linkDir));
 }
+
+TEST (Writer, VerifyAcceptsOneTwoSixAndSeventeenTracks)
+{
+    for (const int stems : { 0, 1, 5, 16 })
+    {
+        TempDir t;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, stems));
+        EXPECT_TRUE (result.ok) << stems << " stems: " << result.error;
+    }
+}
+
+TEST (Writer, VerifyAcceptsASilentOriginalFile)
+{
+    TempDir t;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 2, true));
+    EXPECT_TRUE (result.ok) << result.error;
+}
+
+TEST (Writer, VerifyRefusesEighteenTracks)
+{
+    TempDir t;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 17));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("18 audio tracks")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesAStemNamedWrong)
+{
+    for (const int track : { 2, 6, 16 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.name = "Track " + juce::String (track);
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 16, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        EXPECT_TRUE (result.error.contains (trackName (track))) << result.error;
+        EXPECT_TRUE (result.error.contains (juce::String (track + 1))) << result.error;   // the 1-based position
+    }
+}
+
+TEST (Writer, VerifyRefusesTheOriginalNamedWrong)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 0;
+    fault.name = "Stem 0";
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 1, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("Original")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesADefaultFlagOnAStem)
+{
+    for (const int track : { 1, 7 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.isDefault = true;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 8, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        EXPECT_TRUE (result.error.contains (trackName (track))) << result.error;
+        EXPECT_TRUE (result.error.contains ("default flag")) << result.error;
+    }
+}
+
+TEST (Writer, VerifyRefusesAMissingDefaultFlagOnTrackZero)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 0;
+    fault.isDefault = false;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 1, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("default flag")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesANonFlacStem)
+{
+    for (const int track : { 1, 9 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.pcm = true;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 10, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        EXPECT_TRUE (result.error.contains (trackName (track))) << result.error;
+        EXPECT_TRUE (result.error.contains ("FLAC")) << result.error;
+    }
+}
+
+TEST (Writer, VerifyAcceptsANonFlacTrackZero)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 1);   // track 0 is a PCM copy
+    ASSERT_EQ (audioStreamsOf (file)[0].codec.substr (0, 3), "pcm");
+    EXPECT_TRUE (verifyTrack (file).ok);
+}
+
+TEST (Writer, VerifyRefusesAStemOneFrameShort)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 13;
+    fault.frameDelta = -1;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 14, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("Stem 13")) << result.error;
+    EXPECT_TRUE (result.error.contains ("19999")) << result.error;
+    EXPECT_TRUE (result.error.contains ("20000")) << result.error;
+}

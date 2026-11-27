@@ -6,13 +6,16 @@
 
 namespace a3t
 {
-    // 1 original + 4 stems is the five-track layout; any other file keeps what it has.
+    // Audio track 0 is the original, track n >= 1 is stem n; a file may hold any number of tracks.
     struct TrackLayout
     {
         int audioTracks = 0;
         int sampleRate = 0;           // of the first audio track
         juce::int64 lengthFrames = 0; // of the first audio track, exact
-        bool isFiveTrack = false;
+
+        int stemCount() const { return audioTracks > 0 ? audioTracks - 1 : 0; }
+        // The deck lane `slot` (0..numStems-1) has its stem in the file: audio track slot + 1 exists.
+        bool hasStem (int slot) const { return slot >= 0 && slot < numStems && slot < stemCount(); }
     };
 
     struct OpenResult

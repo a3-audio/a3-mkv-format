@@ -9,16 +9,13 @@
 
 #include <sys/stat.h>
 
-#include <array>
 #include <memory>
 #include <optional>
 #include <vector>
 
 namespace a3t::writing
 {
-constexpr int numTracks = numStems + 1;
-extern const std::array<juce::String, numTracks> trackNames;
-using Sources = std::array<std::unique_ptr<TrackSource>, numTracks>;
+using Sources = std::vector<std::unique_ptr<TrackSource>>;
 
 struct Attachment
 {
@@ -62,7 +59,7 @@ void setMeasuredFacts (AudioInfo&, const SourceInfo& info, juce::int64 frames);
 
 juce::String lossyCopyAdvice (const juce::String& codec, juce::int64 copiedFrames, juce::int64 stemFrames);
 
-// The five sources, a3t.json from `data`, the other attachments, and the tags and chapters derived from
+// The sources (track 0 and its stems), a3t.json from `data`, the other attachments, and the tags and chapters derived from
 // `data`, into `temporary`; then the verification (every track `frames` long at `rate`, a3t.json exactly
 // as serialised) and the rename over `target`. `copiedCodec`: the original was packet-copied from that codec.
 // More than maxEvents events are refused before anything is written.

@@ -87,7 +87,7 @@ TEST (Reader, ReadsWhatWasWritten)
     EXPECT_TRUE (opened.data == expected);
     EXPECT_EQ (opened.data.uuid, r.data.uuid);
     EXPECT_EQ (opened.layout.audioTracks, 5);
-    EXPECT_TRUE (opened.layout.isFiveTrack);
+    EXPECT_EQ (opened.layout.stemCount(), 4);
     EXPECT_EQ (opened.layout.sampleRate, rate);
     EXPECT_EQ (opened.layout.lengthFrames, frames);   // exact; the container only declares milliseconds
 }
@@ -126,7 +126,7 @@ TEST (Reader, FileWithoutA3tJsonIsDamagedButPlays)
     const auto opened = openTrack (plainTwoTrackMkv (t));
     EXPECT_EQ (opened.status, Status::damaged);
     EXPECT_EQ (opened.layout.audioTracks, 2);
-    EXPECT_FALSE (opened.layout.isFiveTrack);
+    EXPECT_EQ (opened.layout.stemCount(), 1);
     EXPECT_EQ (opened.layout.sampleRate, rate);
     EXPECT_EQ (opened.layout.lengthFrames, 4410);   // no a3t.json: counted by decoding
 }
@@ -225,4 +225,48 @@ TEST (Reader, ConvertedFileHasExactLengthToo)
     ASSERT_EQ (opened.status, Status::ok);
     EXPECT_EQ (opened.layout.sampleRate, 44100);
     EXPECT_EQ (opened.layout.lengthFrames, av_rescale_rnd (30001, 44100, 48000, AV_ROUND_NEAR_INF));
+}
+
+TEST (Reader, OneTrackFileHasNoStems)
+{
+    TempDir t;
+    const auto opened = openTrack (writeTestA3mkv (t.dir, 0));
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.layout.audioTracks, 1);
+    EXPECT_EQ (opened.layout.stemCount(), 0);
+    EXPECT_FALSE (opened.layout.hasStem (0));
+}
+
+TEST (Reader, TwoStemFileHasStemsOneAndTwo)
+{
+    TempDir t;
+    const auto opened = openTrack (writeTestA3mkv (t.dir, 2));
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.layout.audioTracks, 3);
+    EXPECT_EQ (opened.layout.stemCount(), 2);
+    EXPECT_TRUE (opened.layout.hasStem (0));
+    EXPECT_TRUE (opened.layout.hasStem (1));
+    EXPECT_FALSE (opened.layout.hasStem (2));
+    EXPECT_FALSE (opened.layout.hasStem (3));
+}
+
+TEST (Reader, SixTrackFileReportsFiveStemsAndFourLanes)
+{
+    TempDir t;
+    const auto opened = openTrack (writeTestA3mkv (t.dir, 5));
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.layout.audioTracks, 6);
+    EXPECT_EQ (opened.layout.stemCount(), 5);
+    EXPECT_TRUE (opened.layout.hasStem (3));
+    EXPECT_FALSE (opened.layout.hasStem (4));   // out of range: there are four lanes
+    EXPECT_FALSE (opened.layout.hasStem (-1));
+}
+
+TEST (Reader, ASilentOriginalFileOpensLikeAnyOther)
+{
+    TempDir t;
+    const auto opened = openTrack (writeTestA3mkv (t.dir, 1, true));
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.data.track.audio.source, noOriginalSource);
+    EXPECT_EQ (opened.layout.audioTracks, 2);
 }

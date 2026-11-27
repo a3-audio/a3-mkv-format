@@ -23,7 +23,7 @@ namespace
             case Status::newer:   return "its a3t.json is from a newer version of the format";
             case Status::ok:      break;
         }
-        if (! existing.layout.isFiveTrack)
+        if (existing.layout.audioTracks != 5)   // TEMPORARY: lifted in Task 3/4
             return "it has " + juce::String (existing.layout.audioTracks) + " audio tracks, not 5";
         if (data.uuid != existing.data.uuid)
             return "the data belongs to another track (uuid " + data.uuid + ", the file's is "
@@ -61,13 +61,14 @@ namespace
         return {};
     }
 
-    juce::String openCopies (const juce::File& file, Sources& sources)
+    juce::String openCopies (const juce::File& file, int audioTracks, Sources& sources)
     {
+        sources.resize ((size_t) audioTracks);
         for (size_t i = 0; i < sources.size(); ++i)
         {
             sources[i] = copyPackets (file, (int) i);
             if (sources[i] == nullptr)
-                return "cannot read " + trackNames[i] + " of " + file.getFullPathName();
+                return "cannot read " + trackName ((int) i) + " of " + file.getFullPathName();
         }
         return {};
     }
@@ -105,7 +106,7 @@ WriteResult rewriteMetadata (const juce::File& given, const A3tData& data)
     if (! temporary.exists())
         return failure (cannotCreateTemporary (a3mkv));
     Sources sources;
-    if (const auto error = openCopies (a3mkv, sources); error.isNotEmpty())
+    if (const auto error = openCopies (a3mkv, existing.layout.audioTracks, sources); error.isNotEmpty())
         return failure (error);
     const auto rate = sources[0]->parameters().sample_rate;
     auto written = data;

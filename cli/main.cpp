@@ -535,7 +535,7 @@ namespace
     int seekbenchStems (const juce::File& file, int seeks, SeekRun& run, juce::String& error)
     {
         const auto opened = a3t::openTrack (file);
-        if (opened.status != a3t::Status::ok || ! opened.layout.isFiveTrack)
+        if (opened.status != a3t::Status::ok || opened.layout.audioTracks != 1 + a3t::numStems)   // TEMPORARY: lifted in Task 3/4
         {
             error = opened.status != a3t::Status::ok ? whyNotOpened (opened)
                                                      : "expected 5 audio tracks, found " + juce::String (opened.layout.audioTracks);
