@@ -1063,3 +1063,49 @@ TEST (Writer, SilentFileOpensAsFiveTracksVersionOne)
     EXPECT_EQ (opened.layout.lengthFrames, 10000);
     EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
 }
+
+// A caller's data taken from a file without an original must not make a real original claim "none".
+TEST (Writer, RealOriginalNeverClaimsNone)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.data.track.audio.source = noOriginalSource;
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_EQ (storedData (r.output).track.audio.source, "original.wav");
+}
+
+// Silence is padded block by block: lengths around the encoder's and the padding's block sizes come out exact.
+class SilentTrackLength : public ::testing::TestWithParam<juce::int64> {};
+
+TEST_P (SilentTrackLength, IsExactAndZero)
+{
+    const auto frames = GetParam();
+    TempDir t;
+    const auto r = stemsRequest (t, 1, false, 44100, 16, frames);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << frames << ": " << result.error;
+    EXPECT_EQ (countFrames (r.output, 0), frames);
+    const auto samples = decodeAll (r.output, 0);
+    ASSERT_EQ (samples.size(), 2u);
+    EXPECT_EQ ((juce::int64) samples[0].size(), frames);
+    EXPECT_TRUE (allZero (samples));
+}
+
+INSTANTIATE_TEST_SUITE_P (Writer, SilentTrackLength,
+                          ::testing::Values (juce::int64 (1), juce::int64 (4091), juce::int64 (4092),
+                                             juce::int64 (4093), juce::int64 (4096), juce::int64 (8184)));
+
+TEST (Writer, EmptyStemsAreRefused)
+{
+    for (const bool withOriginal : { true, false })
+    {
+        TempDir t;
+        expectRefusedUntouched (stemsRequest (t, 2, withOriginal, 44100, 16, 0), t, "the stems are empty");
+        auto r = stemsRequest (t, 2, withOriginal, 44100, 16, 0);
+        r.output.deleteFile();   // left by expectRefusedUntouched
+        EXPECT_FALSE (writeTrack (r).ok);
+        EXPECT_FALSE (r.output.exists());
+        EXPECT_TRUE (noTemporaryIn (t.dir));
+    }
+}

@@ -137,7 +137,8 @@ namespace
         }
         const auto& original = inputs.files[0];
         setMeasuredFacts (audio, original.info, original.frames);
-        if (audio.source.isEmpty())
+        // "none" from data of a file without an original would deny the original this file has.
+        if (audio.source.isEmpty() || audio.source == noOriginalSource)
             audio.source = original.file.getFileName();
         return data;
     }
@@ -236,6 +237,8 @@ WriteResult writeTrack (const WriteRequest& request)
     juce::int64 frames = 0;
     if (const auto error = commonLength (inputs, request.convert, frames); error.isNotEmpty())
         return failure (error);
+    if (frames == 0)
+        return failure ("the stems are empty (0 frames): " + describe (inputs));
     const auto copiesOriginal = request.convert.keep && inputs.hasOriginal();
     if (copiesOriginal)
         if (const auto error = checkOriginalCopy (inputs.files[0], frames); error.isNotEmpty())
