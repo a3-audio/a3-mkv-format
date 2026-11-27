@@ -40,7 +40,8 @@ a3t seekbench song.a3mkv --seeks 100 --compare DIR   # hot-cue seek timing; DIR 
 
 `--original` or `--no-original` is required, never both; stems are numbered without gaps (`--stem3` needs
 `--stem2`), and a file without an original needs at least `--stem1`. `merge` still rewrites only files of
-five audio tracks for now.
+five audio tracks for now. `--stemN empty` (the word, in lower case) makes stem N a silent stem
+as long as the others, at the format of the first real stem (or the original); a file of that name is `./empty`.
 
 Exit codes: 0 ok, 1 usage error, 2 failure. Data goes to stdout, reasons to stderr.
 `seekbench` draws its random positions from a fixed seed (1), so runs are comparable.

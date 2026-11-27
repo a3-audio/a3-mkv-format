@@ -22,7 +22,9 @@ namespace a3t
 
     // Track 0 is `original`, or, with noOriginal, digital silence as long as the stems (FLAC at the first stem's rate,
     // kept depth and channels, or at the conversion target); exactly one of the two. stems[n - 1] is Stem n: 0 to
-    // maxStems files, none of them empty (position is meaning, so there are no gaps); noOriginal needs at least one.
+    // maxStems entries, position is meaning. An empty File is a silent stem (generated like the silent original, from the
+    // first real stem, else the original); noOriginal needs at least one stem, and a request with no real audio at all
+    // (all stems empty, no original) is refused.
     struct WriteRequest
     {
         juce::File original;

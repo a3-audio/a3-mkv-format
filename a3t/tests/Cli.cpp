@@ -801,6 +801,51 @@ TEST (Cli, StemGapIsAUsageError)
     EXPECT_FALSE (out.exists());
 }
 
+TEST (Cli, StemNamedEmptyIsASilentStem)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto s1 = writeTestWav (t.dir, "e1.wav", 48000, 2, 16, 20000, 220.0);
+    const auto s3 = writeTestWav (t.dir, "e3.wav", 48000, 2, 16, 20000, 330.0);
+    const auto r = run (t, { "build", "--original", path (writeTestWav (t.dir, "o.wav", 48000, 2, 16, 20000, 440.0)),
+                             "--stem1", path (s1), "--stem2", "empty", "--stem3", path (s3), "--out", path (out) });
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "tracks: 4")) << info.out;
+    EXPECT_TRUE (infoHas (info, "stems: 3")) << info.out;
+    EXPECT_TRUE (infoHas (info, "original: yes")) << info.out;
+    const auto v = run (t, { "verify", path (out) });
+    EXPECT_EQ (v.exitCode, 0) << v.err;
+    EXPECT_TRUE (v.out.isEmpty());
+}
+
+TEST (Cli, EmptyIsCaseSensitiveAndAnOmittedSlotStaysAnError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto s1 = writeTestWav (t.dir, "c1.wav", 48000, 2, 16, 20000, 220.0);
+    const auto s3 = writeTestWav (t.dir, "c3.wav", 48000, 2, 16, 20000, 330.0);
+    const auto o = path (writeTestWav (t.dir, "o.wav", 48000, 2, 16, 20000, 440.0));
+    const auto gap = run (t, { "build", "--original", o, "--stem1", path (s1), "--stem3", path (s3), "--out", path (out) });
+    EXPECT_EQ (gap.exitCode, 1);
+    EXPECT_TRUE (gap.err.contains ("--stem2")) << gap.err;
+    const auto upper = run (t, { "build", "--original", o, "--stem1", path (s1), "--stem2", "Empty", "--out", path (out) });
+    EXPECT_EQ (upper.exitCode, 2);   // a file named Empty, which does not exist
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, AllEmptyWithoutAnOriginalIsRefused)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    out.replaceWithText ("old");
+    const auto r = run (t, { "build", "--no-original", "--stem1", "empty", "--stem2", "empty", "--out", path (out) });
+    EXPECT_EQ (r.exitCode, 2);
+    EXPECT_TRUE (r.err.contains ("no audio to take length and format from")) << r.err;
+    EXPECT_EQ (out.loadFileAsString(), "old");
+    EXPECT_TRUE (noTemporaryIn (t.dir));
+}
+
 TEST (Cli, NoOriginalWithoutStemsIsAUsageError)
 {
     TempDir t;

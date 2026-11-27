@@ -29,7 +29,8 @@ namespace
         "usage:\n"
         "  a3t build  (--original F | --no-original) [--stem1 F ... --stem16 F] --out F\n"
         "             [--meta meta.json] [--cover F] [--convert RATE/DEPTH]\n"
-        "             stems are numbered without gaps; --no-original needs at least --stem1\n"
+        "             stems are numbered without gaps; --stemN empty is a silent stem (a file\n"
+        "             of that name: ./empty); --no-original needs at least --stem1\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -187,6 +188,8 @@ namespace
         return true;
     }
 
+    const juce::String silentStemWord = "empty";
+
     juce::String stemFlag (int n) { return "--stem" + juce::String (n); }
 
     // --stem1 .. --stem16, then the flags of the rest of build.
@@ -213,7 +216,9 @@ namespace
                 error = "missing " + stemFlag (s) + " (stems are numbered without gaps, and " + stemFlag (highest) + " was given)";
                 return {};
             }
-            stems.push_back (fileArg (options.value (stemFlag (s))));
+            // The word "empty" is a silent stem; ./empty is a file of that name.
+            stems.push_back (options.value (stemFlag (s)) == silentStemWord ? juce::File()
+                                                                              : fileArg (options.value (stemFlag (s))));
         }
         return stems;
     }

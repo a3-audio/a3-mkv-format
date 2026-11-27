@@ -18,6 +18,7 @@ namespace
         juce::File file;
         SourceInfo info;
         juce::int64 frames = 0;   // counted by decoding: a declared duration can be rounded
+        bool silent = false;      // an empty File in the request: generated, no file behind it
     };
     // The given files in track order; `firstTrack` is the track the first of them becomes (1 when track 0 is silence).
     struct Inputs
@@ -25,7 +26,14 @@ namespace
         std::vector<Input> files;
         int firstTrack = 0;
         bool hasOriginal() const { return firstTrack == 0; }
-        const Input& firstStem() const { return files[(size_t) (hasOriginal() ? 1 : 0)]; }
+        // What rate, depth, channels and length are taken from: the first real stem, else the original.
+        const Input* reference() const
+        {
+            for (size_t i = (size_t) (hasOriginal() ? 1 : 0); i < files.size(); ++i)
+                if (! files[i].silent)
+                    return &files[i];
+            return hasOriginal() ? &files[0] : nullptr;
+        }
     };
 
     juce::String readInputs (const WriteRequest& request, Inputs& inputs)
@@ -38,6 +46,11 @@ namespace
         inputs.files.resize (files.size());
         for (size_t i = 0; i < files.size(); ++i)
         {
+            if (files[i] == juce::File() && (inputs.firstTrack + (int) i) > 0)
+            {
+                inputs.files[i].silent = true;
+                continue;
+            }
             const auto info = probeAudio (files[i]);
             const auto frames = info ? countFrames (files[i]) : std::nullopt;
             if (! frames)
@@ -56,8 +69,12 @@ namespace
     {
         juce::StringArray parts;
         for (size_t i = 0; i < inputs.files.size(); ++i)
-            parts.add (trackName (inputs.firstTrack + (int) i) + " " + juce::String (inputs.files[i].frames)
-                       + " frames at " + juce::String (inputs.files[i].info.sampleRate) + " Hz");
+        {
+            const auto& in = inputs.files[i];
+            parts.add (trackName (inputs.firstTrack + (int) i)
+                       + (in.silent ? juce::String (" silent")
+                                    : " " + juce::String (in.frames) + " frames at " + juce::String (in.info.sampleRate) + " Hz"));
+        }
         return parts.joinIntoString (", ");
     }
 
@@ -73,14 +90,20 @@ namespace
     // The length every written track gets, or an error naming every given track (a silent track 0 has none of its own).
     juce::String commonLength (const Inputs& inputs, const ConvertTarget& convert, juce::int64& frames)
     {
-        const auto& files = inputs.files;
-        const auto& first = files[0];
-        for (const auto& in : files)
-            if (convert.keep && in.info.sampleRate != first.info.sampleRate)
+        const auto* reference = inputs.reference();
+        if (reference == nullptr)
+            return "no audio to take length and format from (every stem is empty and there is no original)";
+        const auto& first = *reference;
+        std::vector<const Input*> real;
+        for (const auto& in : inputs.files)
+            if (! in.silent)
+                real.push_back (&in);
+        for (const auto* in : real)
+            if (convert.keep && in->info.sampleRate != first.info.sampleRate)
                 return "sample rates differ (convert to one rate, or give every track at the same rate): " + describe (inputs);
-        for (size_t i = 0; i < files.size(); ++i)
-            for (size_t j = i + 1; j < files.size(); ++j)
-                if (! lengthsAgree (files[i], files[j], convert.sampleRate))
+        for (size_t i = 0; i < real.size(); ++i)
+            for (size_t j = i + 1; j < real.size(); ++j)
+                if (! lengthsAgree (*real[i], *real[j], convert.sampleRate))
                     return "track lengths differ: " + describe (inputs);
         frames = convert.keep ? first.frames : framesAt (first, convert.sampleRate);
         return {};
@@ -110,7 +133,8 @@ namespace
         return bits <= 16 ? 16 : 24;
     }
 
-    // Track 0 of a file without an original: the first stem's channels, at its rate and kept depth or at the target.
+    // A generated silent track (track 0 without an original, or a stem named empty): the reference's channels, at its
+    // rate and kept depth or at the target.
     SourceInfo silenceFor (const Input& firstStem, const ConvertTarget& convert, juce::int64 frames)
     {
         SourceInfo info;
@@ -131,7 +155,7 @@ namespace
         auto& audio = data.track.audio;
         if (! inputs.hasOriginal())
         {
-            setMeasuredFacts (audio, silenceFor (inputs.firstStem(), convert, frames), frames);
+            setMeasuredFacts (audio, silenceFor (*inputs.reference(), convert, frames), frames);
             audio.source = noOriginalSource;
             return data;
         }
@@ -159,19 +183,22 @@ namespace
     juce::String openSources (const Inputs& inputs, const ConvertTarget& convert, juce::int64 frames,
                               Sources& sources)
     {
+        const auto silence = silenceFor (*inputs.reference(), convert, frames);
+        const auto silentSource = [&] { return silentFlac (silence.sampleRate, silence.bitDepth, silence.channels, frames); };
         if (! inputs.hasOriginal())
         {
-            const auto silence = silenceFor (inputs.firstStem(), convert, frames);
-            sources.push_back (silentFlac (silence.sampleRate, silence.bitDepth, silence.channels, frames));
+            sources.push_back (silentSource());
             if (sources.back() == nullptr)
                 return "cannot prepare the silent " + trackName (0);
         }
         for (size_t i = 0; i < inputs.files.size(); ++i)
         {
             const auto track = inputs.firstTrack + (int) i;
-            sources.push_back (sourceFor (inputs.files[i], track == 0, convert, frames));
+            const auto& in = inputs.files[i];
+            sources.push_back (in.silent ? silentSource() : sourceFor (in, track == 0, convert, frames));
             if (sources.back() == nullptr)
-                return "cannot prepare " + trackName (track) + " from " + inputs.files[i].file.getFullPathName();
+                return in.silent ? "cannot prepare the silent " + trackName (track)
+                                 : "cannot prepare " + trackName (track) + " from " + in.file.getFullPathName();
         }
         return {};
     }
@@ -185,7 +212,7 @@ namespace
         return lost > 0 ? lossyCopyAdvice (original.info.codecName, frames + lost, frames) : juce::String();
     }
 
-    // Position is meaning: exactly one track 0, and stems 1..N with no gap and no more than maxStems.
+    // Position is meaning: exactly one track 0, and stems 1..N (an empty File is a silent stem) and no more than maxStems.
     juce::String checkTracks (const WriteRequest& request)
     {
         const auto hasOriginal = request.original != juce::File();
@@ -195,9 +222,6 @@ namespace
             return "no original given (give one, or ask for no original)";
         if (request.stems.size() > (size_t) maxStems)
             return juce::String ((int) request.stems.size()) + " stems; the cap is " + juce::String (maxStems);
-        for (size_t i = 0; i < request.stems.size(); ++i)
-            if (request.stems[i] == juce::File())
-                return "stem " + juce::String ((int) i + 1) + " not given (stems are numbered without gaps)";
         if (request.noOriginal && request.stems.empty())
             return "a file without an original needs at least one stem";
         return {};
@@ -250,7 +274,7 @@ WriteResult writeTrack (const WriteRequest& request)
     Sources sources;
     if (const auto error = openSources (inputs, request.convert, frames, sources); error.isNotEmpty())
         return failure (error);
-    const auto rate = request.convert.keep ? inputs.files[0].info.sampleRate : request.convert.sampleRate;
+    const auto rate = request.convert.keep ? inputs.reference()->info.sampleRate : request.convert.sampleRate;
     const auto data = withFileFacts (request.data, inputs, request.convert, frames);
 
     const auto copiedCodec = copiesOriginal ? std::optional<juce::String> (inputs.files[0].info.codecName) : std::nullopt;

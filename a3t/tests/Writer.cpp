@@ -990,18 +990,66 @@ TEST (Writer, NeitherIsRefused)
     expectRefusedUntouched (r, t, "no original given");
 }
 
-TEST (Writer, StemGapIsRefused)
+namespace
 {
-    for (const bool withOriginal : { true, false })
+    // `silent` (0-based) stems of a request of `count` stems are replaced by an empty File; the rest stay real.
+    void expectSilentStems (int count, bool withOriginal, std::initializer_list<int> silent)
     {
         TempDir t;
-        auto r = stemsRequest (t, 3, withOriginal);
-        r.stems[1] = juce::File();
-        expectRefusedUntouched (r, t, "stem 2 not given");
-        r.stems = missingStems (t, 3);
-        r.stems[1] = juce::File();
-        expectRefusedUntouched (r, t, "stem 2 not given");   // before any audio is read
+        auto r = stemsRequest (t, count, withOriginal);
+        const auto real = r.stems;
+        for (const auto s : silent)
+            r.stems[(size_t) s] = juce::File();
+        const auto result = writeTrack (r);
+        ASSERT_TRUE (result.ok) << result.error;
+        ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 1 + count));
+        EXPECT_TRUE (verifyTrack (r.output).ok);
+        const auto frames = decodeAll (r.output, withOriginal ? 0 : 1)[0].size();
+        for (int s = 0; s < count; ++s)
+        {
+            const auto written = decodeAll (r.output, s + 1);
+            EXPECT_EQ (written[0].size(), frames) << s;
+            if (std::find (silent.begin(), silent.end(), s) != silent.end())
+                EXPECT_TRUE (allZero (written)) << s;
+            else
+                EXPECT_EQ (written, decodeAll (real[(size_t) s], 0)) << s;
+        }
+        EXPECT_EQ (audioStreamsOf (r.output)[(size_t) silent.begin()[0] + 1].title, "Stem " + juce::String (silent.begin()[0] + 1));
     }
+}
+
+TEST (Writer, ASilentStemInTheMiddle) { expectSilentStems (4, true, { 1 }); }
+TEST (Writer, ASilentFirstStemTakesItsFormatFromTheNextOnes) { expectSilentStems (3, false, { 0 }); }
+TEST (Writer, ATrailingSilentStem) { expectSilentStems (3, true, { 2 }); }
+
+TEST (Writer, AllSilentStemsWithARealOriginalAreFine)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.stems = { juce::File(), juce::File() };
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_TRUE (allZero (decodeAll (r.output, 1)));
+    EXPECT_TRUE (allZero (decodeAll (r.output, 2)));
+    EXPECT_EQ (decodeAll (r.output, 0), decodeAll (r.original, 0));
+    EXPECT_TRUE (verifyTrack (r.output).ok);
+}
+
+TEST (Writer, AllSilentStemsWithoutAnOriginalAreRefused)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, false);
+    r.stems = { juce::File(), juce::File() };
+    expectRefusedUntouched (r, t, "no audio to take length and format from");
+}
+
+TEST (Writer, ASilentStemDoesNotHideALengthMismatchOfTheRealOnes)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 3, true);
+    r.stems[0] = juce::File();
+    r.stems[2] = writeTestWav (t.dir, "long.wav", 44100, 2, 16, 10007, 550.0);
+    expectRefusedUntouched (r, t, "track lengths differ");
 }
 
 TEST (Writer, DifferentLengthsRefusedNamingEveryTrack)
