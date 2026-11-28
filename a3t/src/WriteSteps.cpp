@@ -287,6 +287,16 @@ namespace
     }
 }
 
+juce::String checkAudioStreams (const juce::File& file)
+{
+    const auto format = av::openFormat (file);
+    if (format == nullptr)
+        return "not a readable Matroska file: " + file.getFullPathName();
+    const AVStream* json = nullptr;
+    int audioTracks = 0;
+    return checkStreams (*format, json, audioTracks);
+}
+
 WriteResult verifyExisting (const juce::File& file)
 {
     const auto format = av::openFormat (file);

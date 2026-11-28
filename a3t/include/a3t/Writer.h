@@ -51,12 +51,14 @@ namespace a3t
     WriteResult writeTrack (const WriteRequest&);
 
     // Replaces the a3t.json attachment (and the tags and chapters derived from it) of an existing .a3mkv.
-    // All five audio tracks and the other attachments are copied as packets, bit for bit; attachments libav does
-    // not expose (no filename or mimetype) are not carried over. The file is written to a
-    // unique temporary beside it, verified as in writeTrack, and renamed over the original (mode, owner and
+    // Every audio track (1 to maxAudioTracks, in order) and the other attachments are copied as packets, bit for
+    // bit; attachments libav does not expose (no filename or mimetype) are not carried over. The file is written to
+    // a unique temporary beside it, verified as in writeTrack, and renamed over the original (mode, owner and
     // symlinks as in writeTrack).
-    // Refused, with the file untouched, unless it opens as status ok with five tracks and data.uuid is its uuid.
-    // data.track.audio is the file's (taken from it, not from data); data.revision is stored as given.
+    // Refused, with the file untouched, unless it opens as status ok, data.uuid is its uuid, and its audio tracks
+    // pass verifyTrack's stream checks (count, names, default flag, codecs): a rewrite never repairs.
+    // data.track.audio is the file's (taken from it, not from data, so a silent original keeps source "none");
+    // data.revision is stored as given.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);
 
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the

@@ -67,6 +67,9 @@ WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, S
                            const std::vector<Attachment>& attachments, juce::int64 frames, int rate,
                            const std::optional<juce::String>& copiedCodec);
 
+// The writer's checks on the audio streams alone (count, names, default flag, codecs): an error text, or empty.
+juce::String checkAudioStreams (const juce::File&);
+
 // verifyTrack's checks (see Writer.h), sharing the steps of writeVerified's verification.
 WriteResult verifyExisting (const juce::File&);
 

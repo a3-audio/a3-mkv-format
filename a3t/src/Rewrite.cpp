@@ -13,8 +13,9 @@ namespace
 {
     using namespace writing;
 
-    // A rewrite never repairs: only a file whose a3t.json reads cleanly, as this very track, is rewritten.
-    juce::String checkRewritable (const OpenResult& existing, const A3tData& data)
+    // A rewrite never repairs: only a file whose a3t.json reads cleanly, as this very track, and whose audio
+    // tracks pass the writer's stream checks is rewritten.
+    juce::String checkRewritable (const juce::File& file, const OpenResult& existing, const A3tData& data)
     {
         switch (existing.status)
         {
@@ -23,12 +24,10 @@ namespace
             case Status::newer:   return "its a3t.json is from a newer version of the format";
             case Status::ok:      break;
         }
-        if (existing.layout.audioTracks != 5)   // TEMPORARY: lifted in Task 3/4
-            return "it has " + juce::String (existing.layout.audioTracks) + " audio tracks, not 5";
         if (data.uuid != existing.data.uuid)
             return "the data belongs to another track (uuid " + data.uuid + ", the file's is "
                    + existing.data.uuid + ")";
-        return {};
+        return checkAudioStreams (file);
     }
 
     // libav hands an image attachment (the cover) out as a picture stream, anything else as extradata.
@@ -93,7 +92,7 @@ WriteResult rewriteMetadata (const juce::File& given, const A3tData& data)
 {
     const auto a3mkv = resolvedTarget (given);
     const auto existing = openTrack (a3mkv);
-    if (const auto error = checkRewritable (existing, data); error.isNotEmpty())
+    if (const auto error = checkRewritable (a3mkv, existing, data); error.isNotEmpty())
         return failure ("cannot rewrite " + a3mkv.getFullPathName() + ": " + error);
     std::vector<Attachment> attachments;
     if (const auto error = readAttachments (a3mkv, attachments); error.isNotEmpty())

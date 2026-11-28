@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "a3t/Merge.h"
+#include "a3t/Reader.h"
+#include "a3t/Writer.h"
+#include "TestMkv.h"
 
 #include <gtest/gtest.h>
 
@@ -551,4 +554,69 @@ TEST (Merge, HugePlayCountIsClampedNotUB)
     rig.trackFields.set ("playCount", -1e300);
     EXPECT_TRUE (diff (laptop, rig).empty());
     EXPECT_EQ (applyChanges (laptop, rig, {}).track.playCount, 10);
+}
+
+namespace
+{
+    // What `a3t merge FILE --take all` does: every change the rig made, written back into the file.
+    void mergeEverything (const juce::File& file, const Sidecar& rig)
+    {
+        const auto laptop = openTrack (file).data;
+        std::set<juce::String> keys;
+        for (const auto& c : diff (laptop, rig))
+            keys.insert (c.key);
+        const auto result = rewriteMetadata (file, applyChanges (laptop, rig, keys));
+        ASSERT_TRUE (result.ok) << result.error;
+    }
+
+    std::vector<std::vector<std::string>> packetsOfAll (const juce::File& file, int audioTracks)
+    {
+        std::vector<std::vector<std::string>> all;
+        for (int i = 0; i < audioTracks; ++i)
+            all.push_back (packetsOf (file, i, 1000));
+        return all;
+    }
+}
+
+// A label for a stem the file does not hold is data, not audio: it is kept, and nothing is added.
+TEST (Merge, MergeOnATwoStemFile)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 2);
+    const auto packets = packetsOfAll (file, 3);
+    auto rig = sidecarFor (openTrack (file).data);
+    rig.events = std::vector<Event> { shotAt (8.0, 1), shotAt (12.0, 2) };
+    rig.stems = std::array<StemLabel, numStems> {};
+    (*rig.stems)[2].label = "Vocals";
+    mergeEverything (file, rig);
+
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok);
+    ASSERT_EQ (opened.data.events.size(), 2u);
+    EXPECT_EQ (opened.data.events[1].beat, 12.0);
+    EXPECT_EQ (opened.data.stems[2].label, "Vocals");
+    EXPECT_EQ (opened.layout.audioTracks, 3);
+    EXPECT_EQ (packetsOfAll (file, 3), packets);
+    EXPECT_TRUE (verifyTrack (file).ok);
+}
+
+TEST (Merge, MergeOnASixTrackFileKeepsStemFive)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 5);
+    const auto packets = packetsOfAll (file, 6);
+    const auto stemFive = decodeAll (file, 5);
+    ASSERT_EQ (stemFive.size(), 2u);
+    auto rig = sidecarFor (openTrack (file).data);
+    rig.events = std::vector<Event> { shotAt (4.0, 3) };
+    rig.trackFields.set ("rating", 5);
+    mergeEverything (file, rig);
+
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok);
+    EXPECT_EQ (opened.data.track.rating, 5);
+    EXPECT_EQ (opened.layout.audioTracks, 6);
+    EXPECT_EQ (decodeAll (file, 5), stemFive);
+    EXPECT_EQ (packetsOfAll (file, 6), packets);
+    EXPECT_EQ (juce::String (audioStreamsOf (file)[5].title), "Stem 5");
 }

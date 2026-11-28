@@ -926,15 +926,21 @@ TEST (Cli, SeekbenchRefusesOriginalOnly)
     EXPECT_TRUE (r.err.contains ("no stems to read")) << r.err;
 }
 
-// Temporary: merge still rewrites five-track files only (Task 3 lifts it).
-TEST (Cli, MergeOnANonFiveTrackFileIsRefusedForNow)
+TEST (Cli, MergeTakeAllOnASilentOriginalFile)
 {
     TempDir t;
     const auto out = t.dir.getChildFile ("a.a3mkv");
     ASSERT_EQ (run (t, tracksArgs (t, { "--no-original" }, 2, out)).exitCode, 0);
     const auto side = rigRated (out, 4);
     const auto r = run (t, { "merge", path (out), "--take", "all" });
-    EXPECT_EQ (r.exitCode, 2);
-    EXPECT_TRUE (r.err.contains ("it has 3 audio tracks, not 5")) << r.err;
-    EXPECT_TRUE (side.existsAsFile());
+    EXPECT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_FALSE (side.existsAsFile());
+    const auto opened = openTrack (out);
+    ASSERT_EQ (opened.status, Status::ok);
+    EXPECT_EQ (opened.data.track.rating, 4);
+    EXPECT_EQ (opened.data.track.audio.source, noOriginalSource);
+    EXPECT_EQ (opened.layout.audioTracks, 3);
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "original: none")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
 }

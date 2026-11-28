@@ -328,3 +328,107 @@ TEST (Rewrite, RewriteKeepsTheFileMode)
     ASSERT_EQ (::stat (r.output.getFullPathName().toRawUTF8(), &st), 0);
     EXPECT_EQ (st.st_mode & 07777, 0640u);
 }
+
+namespace
+{
+    // Every audio track of a file, by decoded samples and by its first packets.
+    struct TrackContents
+    {
+        std::vector<Channels> samples;
+        std::vector<std::vector<std::string>> packets;
+        bool operator== (const TrackContents& o) const { return samples == o.samples && packets == o.packets; }
+    };
+
+    TrackContents contentsOf (const juce::File& file, int audioTracks)
+    {
+        TrackContents c;
+        for (int i = 0; i < audioTracks; ++i)
+        {
+            c.samples.push_back (decodeAll (file, i));
+            c.packets.push_back (packetsOf (file, i, 1000));
+        }
+        return c;
+    }
+
+    void expectNamedByPosition (const juce::File& file, size_t audioTracks)
+    {
+        const auto audio = audioStreamsOf (file);
+        ASSERT_EQ (audio.size(), audioTracks);
+        for (size_t i = 0; i < audio.size(); ++i)
+        {
+            EXPECT_EQ (juce::String (audio[i].title), trackName ((int) i)) << i;
+            EXPECT_EQ (audio[i].isDefault, i == 0) << i;
+        }
+    }
+}
+
+TEST (Rewrite, RewriteOfOneTwoAndSixTrackFilesKeepsEveryTrackBitForBit)
+{
+    for (const int stems : { 0, 1, 5 })
+    {
+        SCOPED_TRACE (stems);
+        TempDir t;
+        const auto file = writeTestA3mkv (t.dir, stems);
+        const auto before = contentsOf (file, 1 + stems);
+        ASSERT_EQ (before.samples.back().size(), 2u);
+        auto data = dataOf (file);
+        data.track.rating = 4;
+        const auto result = rewriteMetadata (file, data);
+        ASSERT_TRUE (result.ok) << result.error;
+        EXPECT_EQ (dataOf (file).track.rating, 4);
+        EXPECT_EQ (openTrack (file).layout.audioTracks, 1 + stems);
+        EXPECT_TRUE (contentsOf (file, 1 + stems) == before);
+        expectNamedByPosition (file, (size_t) (1 + stems));
+        EXPECT_TRUE (verifyTrack (file).ok) << verifyTrack (file).error;
+        EXPECT_TRUE (noTemporaryIn (t.dir));
+    }
+}
+
+TEST (Rewrite, RewriteOfASilentOriginalKeepsSourceNone)
+{
+    TempDir t;
+    WriteRequest r;
+    r.noOriginal = true;
+    r.stems = { writeTestWav (t.dir, "s1.wav", rate, 2, 24, frames, 220.0),
+                writeTestWav (t.dir, "s2.wav", rate, 2, 24, frames, 330.0) };
+    r.data.uuid = uuid;
+    r.output = t.dir.getChildFile ("silent.a3mkv");
+    ASSERT_TRUE (writeTrack (r).ok);
+    const auto oldData = dataOf (r.output);
+    ASSERT_EQ (oldData.track.audio.source, noOriginalSource);
+    const auto before = contentsOf (r.output, 3);
+
+    auto changed = oldData;
+    changed.track.audio.source = "someone else's.wav";
+    changed.track.rating = 2;
+    const auto result = rewriteMetadata (r.output, changed);
+    ASSERT_TRUE (result.ok) << result.error;
+    const auto after = dataOf (r.output);
+    EXPECT_EQ (after.track.audio.source, noOriginalSource);
+    auto expected = changed;
+    expected.track.audio = oldData.track.audio;
+    EXPECT_TRUE (after == expected);
+    EXPECT_TRUE (contentsOf (r.output, 3) == before);
+}
+
+// A rewrite never repairs (D10): a file the writer would not have written stays as it is.
+TEST (Rewrite, RewriteRefusesAFileWithAWrongStemName)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 2;
+    fault.name = "Bass";
+    const auto file = writeTestA3mkv (t.dir, 4, false, 20000, fault);
+    ASSERT_EQ (openTrack (file).status, Status::ok);
+    expectRefusedAndUntouched (file, dataOf (file), "wrong stem name");
+    EXPECT_TRUE (rewriteMetadata (file, dataOf (file)).error.contains ("not named Stem 2"));
+}
+
+TEST (Rewrite, RewriteRefusesEighteenTracks)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, maxStems + 1, false, 2000);
+    ASSERT_EQ (openTrack (file).status, Status::ok);
+    expectRefusedAndUntouched (file, dataOf (file), "18 tracks");
+    EXPECT_TRUE (rewriteMetadata (file, dataOf (file)).error.contains ("18 audio tracks"));
+}

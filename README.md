@@ -39,8 +39,9 @@ a3t seekbench song.a3mkv --seeks 100 --compare DIR   # hot-cue seek timing; DIR 
 ```
 
 `--original` or `--no-original` is required, never both; stems are numbered without gaps (`--stem3` needs
-`--stem2`), and a file without an original needs at least `--stem1`. `merge` still rewrites only files of
-five audio tracks for now. `--stemN empty` (the word, in lower case) makes stem N a silent stem
+`--stem2`), and a file without an original needs at least `--stem1`. `merge` copies every audio track of
+the file bit for bit, whatever their number, and refuses a file that fails `verify`'s stream checks (names,
+default flag, FLAC stems, 1 to 17 tracks). `--stemN empty` (the word, in lower case) makes stem N a silent stem
 as long as the others, at the format of the first real stem (or the original); a file of that name is `./empty`.
 
 Exit codes: 0 ok, 1 usage error, 2 failure. Data goes to stdout, reasons to stderr.
