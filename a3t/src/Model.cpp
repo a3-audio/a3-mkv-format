@@ -28,7 +28,8 @@ namespace a3t
         bool same (const Grid& a, const Grid& b)
         {
             return a.firstBeat == b.firstBeat && a.bpm == b.bpm && a.beatsPerBar == b.beatsPerBar
-                && a.gridVersion == b.gridVersion && a.corrected == b.corrected && same (a.extra, b.extra);
+                && a.gridVersion == b.gridVersion && a.corrected == b.corrected && a.method == b.method
+                && same (a.extra, b.extra);
         }
 
         bool same (const Loudness& a, const Loudness& b)
@@ -87,6 +88,12 @@ namespace a3t
         bool same (const AttachmentRef& a, const AttachmentRef& b)
         {
             return a.attachment == b.attachment && a.version == b.version && same (a.extra, b.extra);
+        }
+
+        bool same (const StemSource& a, const StemSource& b)
+        {
+            return a.method == b.method && a.modelSet == b.modelSet && a.separatorVersion == b.separatorVersion
+                && a.createdAt == b.createdAt && same (a.extra, b.extra);
         }
 
         bool same (const Event& a, const Event& b) { return a == b; }
@@ -150,10 +157,101 @@ namespace a3t
     bool operator== (const A3tData& a, const A3tData& b)
     {
         return a.uuid == b.uuid && a.revision == b.revision && same (a.track, b.track)
-            && same (a.analysis, b.analysis) && sameAll (a.stems, b.stems)
+            && same (a.analysis, b.analysis) && same (a.stemSource, b.stemSource) && sameAll (a.stems, b.stems)
             && sameAll (a.cues, b.cues) && sameAll (a.loops, b.loops)
             && sameAll (a.phrases, b.phrases) && sameAll (a.events, b.events)
             && same (a.extra, b.extra);
+    }
+
+    namespace
+    {
+        template <size_t N>
+        bool oneOf (const juce::String& value, const char* const (&allowed)[N])
+        {
+            return std::any_of (std::begin (allowed), std::end (allowed), [&value] (const char* a) { return value == a; });
+        }
+
+        template <size_t N>
+        juce::String listed (const char* const (&allowed)[N])
+        {
+            juce::StringArray names;
+            for (const auto* a : allowed)
+                names.add (juce::String ("\"") + a + "\"");
+            return names.joinIntoString (", ");
+        }
+
+        // The reader keeps a value of the wrong type among the unknown keys, under its own name.
+        bool keptAsUnknown (const juce::var& extra, const char* key)
+        {
+            const auto* object = extra.getDynamicObject();
+            return object != nullptr && object->hasProperty (key);
+        }
+
+        bool digitsAt (const juce::String& text, int start, int count, int low, int high)
+        {
+            const auto part = text.substring (start, start + count);
+            if (part.length() != count || ! part.containsOnly ("0123456789"))
+                return false;
+            const auto value = part.getIntValue();
+            return value >= low && value <= high;
+        }
+
+        juce::String checkStemSource (const A3tData& d)
+        {
+            if (keptAsUnknown (d.extra, "stemSource"))
+                return "stemSource is not an object";
+            if (! d.stemSource)
+                return {};
+            const auto& s = *d.stemSource;
+            for (const auto* key : { "method", "modelSet", "separatorVersion", "createdAt" })
+                if (keptAsUnknown (s.extra, key))
+                    return "stemSource." + juce::String (key) + " is not a string";
+            if (s.method.isEmpty())
+                return "stemSource.method is missing";
+            if (! isStemSourceMethod (s.method))
+                return "stemSource.method \"" + s.method + "\" is not one of " + listed (stemSourceMethods);
+            if (s.createdAt && ! isUtcTimestamp (*s.createdAt))
+                return "stemSource.createdAt \"" + *s.createdAt + "\" is not an ISO-8601 UTC time such as 2026-10-29T19:24:10Z";
+            return {};
+        }
+
+        juce::String checkGridMethod (const Analysis& a)
+        {
+            if (! a.grid)
+                return {};
+            if (keptAsUnknown (a.grid->extra, "method"))
+                return "analysis.grid.method is not a string";
+            if (a.grid->method && ! isGridMethod (*a.grid->method))
+                return "analysis.grid.method \"" + *a.grid->method + "\" is not one of " + listed (gridMethods);
+            return {};
+        }
+    }
+
+    bool isStemSourceMethod (const juce::String& method) { return oneOf (method, stemSourceMethods); }
+    bool isGridMethod (const juce::String& method) { return oneOf (method, gridMethods); }
+
+    bool isUtcTimestamp (const juce::String& text)
+    {
+        const auto separatorsAt = [&text] (std::initializer_list<std::pair<int, char>> expected)
+        {
+            return std::all_of (expected.begin(), expected.end(), [&text] (const auto& e) { return text[e.first] == e.second; });
+        };
+        if (text.length() < 20 || ! text.endsWithChar ('Z')
+            || ! separatorsAt ({ { 4, '-' }, { 7, '-' }, { 10, 'T' }, { 13, ':' }, { 16, ':' } }))
+            return false;
+        if (! digitsAt (text, 0, 4, 0, 9999) || ! digitsAt (text, 5, 2, 1, 12) || ! digitsAt (text, 8, 2, 1, 31)
+            || ! digitsAt (text, 11, 2, 0, 23) || ! digitsAt (text, 14, 2, 0, 59) || ! digitsAt (text, 17, 2, 0, 60))
+            return false;
+        const auto fraction = text.substring (19, text.length() - 1);
+        return fraction.isEmpty()
+            || (fraction.length() > 1 && fraction[0] == '.' && fraction.substring (1).containsOnly ("0123456789"));
+    }
+
+    juce::String checkProvenance (const A3tData& d)
+    {
+        if (const auto error = checkStemSource (d); error.isNotEmpty())
+            return error;
+        return checkGridMethod (d.analysis);
     }
 
     juce::int64 lengthFramesAt (const AudioInfo& audio, int sampleRate)

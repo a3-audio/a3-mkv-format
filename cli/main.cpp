@@ -33,7 +33,13 @@ namespace
         "             stems are numbered without gaps; --stemN empty is a silent stem (a file\n"
         "             of that name: ./empty); --no-original needs at least --stem1\n"
         "             [--waveform waveform.bin] [--features sections.bin]\n"
-        "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]   (at least one)\n"
+        "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
+        "             [--grid-method METHOD]\n"
+        "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]\n"
+        "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
+        "             [--grid-method METHOD]   (at least one)\n"
+        "             stem source: a3-stem-separator, ni-stems, loose-files, unknown (--model-set only\n"
+        "             with a3-stem-separator); grid method: btrack, manual, unknown; ISO: 2026-10-29T19:24:10Z\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -152,6 +158,64 @@ namespace
         return {};
     }
 
+    // --- stem source and grid method (build, add) ------------------------------------------------
+
+    const juce::StringArray provenanceFlags { "--stem-source", "--model-set", "--separator-version", "--created-at",
+                                              "--grid-method" };
+    const juce::StringArray stemSourceDetailFlags { "--model-set", "--separator-version", "--created-at" };
+
+    struct Provenance
+    {
+        std::optional<a3t::StemSource> stemSource;
+        std::optional<juce::String> gridMethod;
+    };
+
+    std::optional<juce::String> valueIfGiven (const Options& options, const juce::String& flag)
+    {
+        return options.has (flag) ? std::optional<juce::String> (options.value (flag)) : std::nullopt;
+    }
+
+    // The options as a stem source (only with --stem-source); a usage error text, or empty.
+    juce::String parseStemSource (const Options& options, std::optional<a3t::StemSource>& stemSource)
+    {
+        for (const auto& flag : stemSourceDetailFlags)
+        {
+            if (options.has (flag) && ! options.has ("--stem-source"))
+                return flag + " needs --stem-source";
+            if (options.has (flag) && options.value (flag).isEmpty())
+                return flag + " needs a value";
+        }
+        if (! options.has ("--stem-source"))
+            return {};
+        a3t::StemSource s { options.value ("--stem-source"), valueIfGiven (options, "--model-set"),
+                            valueIfGiven (options, "--separator-version"), valueIfGiven (options, "--created-at"), {} };
+        if (! a3t::isStemSourceMethod (s.method))
+            return "--stem-source takes a3-stem-separator, ni-stems, loose-files or unknown";
+        if (s.modelSet && s.method != a3t::separatorMethod)
+            return "--model-set is only for --stem-source a3-stem-separator";
+        if (s.createdAt && ! a3t::isUtcTimestamp (*s.createdAt))
+            return "--created-at takes an ISO-8601 UTC time such as 2026-10-29T19:24:10Z";
+        stemSource = s;
+        return {};
+    }
+
+    juce::String parseProvenance (const Options& options, Provenance& provenance)
+    {
+        if (const auto error = parseStemSource (options, provenance.stemSource); error.isNotEmpty())
+            return error;
+        if (! options.has ("--grid-method"))
+            return {};
+        if (! a3t::isGridMethod (options.value ("--grid-method")))
+            return "--grid-method takes btrack, manual or unknown";
+        provenance.gridMethod = options.value ("--grid-method");
+        return {};
+    }
+
+    bool hasAny (const Options& options, const juce::StringArray& flags)
+    {
+        return std::any_of (flags.begin(), flags.end(), [&options] (const juce::String& f) { return options.has (f); });
+    }
+
     // --- build ----------------------------------------------------------------------------------
 
     bool isDigits (const juce::String& text, int maxLength)
@@ -223,6 +287,7 @@ namespace
     juce::StringArray buildValueFlags()
     {
         juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert", "--waveform", "--features" };
+        flags.addArray (provenanceFlags);
         for (int s = 1; s <= a3t::maxStems; ++s)
             flags.add (stemFlag (s));
         return flags;
@@ -279,12 +344,23 @@ namespace
         a3t::WriteRequest request;
         if (options.has ("--convert") && ! parseConvert (options.value ("--convert"), request.convert))
             return usageError ("--convert takes RATE/DEPTH, for example 44100/24 (depth 16 or 24)");
+        Provenance provenance;
+        if (const auto error = parseProvenance (options, provenance); error.isNotEmpty())
+            return usageError (error);
 
         juce::String error;
         if (! parseMeta (fileArg (options.value ("--meta")), options.has ("--meta"), request.data, error))
             return failure (error);
         if (request.data.revision == 0)
             request.data.revision = 1;
+        if (provenance.stemSource)
+            request.data.stemSource = provenance.stemSource;
+        if (provenance.gridMethod)
+        {
+            if (! request.data.analysis.grid)
+                return failure ("--grid-method needs an analysis.grid in the meta file");
+            request.data.analysis.grid->method = provenance.gridMethod;
+        }
 
         request.noOriginal = options.has ("--no-original");
         if (! request.noOriginal)
@@ -307,17 +383,22 @@ namespace
 
     int add (const juce::StringArray& args)
     {
-        const auto options = parseOptions (args, { "--waveform", "--features" }, {});
+        juce::StringArray valueFlags { "--waveform", "--features" };
+        valueFlags.addArray (provenanceFlags);
+        const auto options = parseOptions (args, valueFlags, {});
         if (options.error.isNotEmpty() || options.positional.size() != 1)
             return usageError (options.error.isNotEmpty() ? options.error : "add takes one FILE");
-        if (! options.has ("--waveform") && ! options.has ("--features"))
-            return usageError ("add needs --waveform, --features or both");
+        if (! hasAny (options, { "--waveform", "--features", "--stem-source", "--grid-method" }))
+            return usageError ("add needs --waveform, --features, --stem-source or --grid-method");
+        Provenance provenance;
+        if (const auto error = parseProvenance (options, provenance); error.isNotEmpty())
+            return usageError (error);
 
-        a3t::AnalysisAttachments analysis;
-        if (const auto error = loadAnalysis (options, analysis); error.isNotEmpty())
+        a3t::TrackAdditions additions { {}, provenance.stemSource, provenance.gridMethod };
+        if (const auto error = loadAnalysis (options, additions.attachments); error.isNotEmpty())
             return failure (error);
         const auto file = fileArg (options.positional[0]);
-        const auto result = a3t::addAttachments (file, analysis);
+        const auto result = a3t::addToTrack (file, additions);
         return result.ok ? exitOk : failure (result.error);
     }
 

@@ -36,6 +36,7 @@ namespace a3t
         juce::File cover;   // optional: JPEG or PNG
         AnalysisAttachments attachments;   // optional: waveform.bin and sections.bin; must fit the file (checkWaveform, ...)
         juce::File output;
+        // data.stemSource and data.analysis.grid->method (v1.2) are written as given; checkProvenance must pass.
     };
 
     struct WriteResult
@@ -71,6 +72,21 @@ namespace a3t
     // same refusals apply. Refused, with the file untouched, when there is nothing to add or a blob does not fit the
     // file (checkWaveform, checkSectionFeatures).
     WriteResult addAttachments (const juce::File& a3mkv, const AnalysisAttachments&);
+
+    // What addToTrack stores; an empty member changes nothing.
+    struct TrackAdditions
+    {
+        AnalysisAttachments attachments;
+        std::optional<StemSource> stemSource;     // replaces a3t.json's stemSource as a whole
+        std::optional<juce::String> gridMethod;   // sets analysis.grid.method; the file must have a grid
+
+        bool empty() const { return attachments.empty() && ! stemSource && ! gridMethod; }
+    };
+
+    // addAttachments, extended by the v1.2 fields: a3t.json changes in these fields and the attachments' pointers
+    // only (revision included). Refused, with the file untouched, when there is nothing to add, a value fails
+    // checkProvenance, a grid method is given for a file without analysis.grid, or as addAttachments refuses.
+    WriteResult addToTrack (const juce::File& a3mkv, const TrackAdditions&);
 
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
     // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), an a3t.json

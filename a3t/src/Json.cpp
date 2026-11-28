@@ -29,6 +29,36 @@ namespace a3t
 
         juce::var makeObject (juce::DynamicObject* o) { return juce::var (o); }
 
+        // v1.2 strings: present only when stored as a string. A value of another type is not read; it stays
+        // among the unknown keys (see withStringKeys), so it survives a rewrite and checkProvenance can name it.
+        std::optional<juce::String> optionalString (const juce::var& v, const char* key)
+        {
+            const auto value = v[key];
+            return value.isString() ? std::optional<juce::String> (value.toString()) : std::nullopt;
+        }
+
+        // `known`, plus those of `strings` the object holds as strings.
+        juce::StringArray withStringKeys (juce::StringArray known, const juce::var& v,
+                                          std::initializer_list<const char*> strings)
+        {
+            for (const auto* key : strings)
+                if (v[key].isString())
+                    known.add (key);
+            return known;
+        }
+
+        bool keptAsUnknown (const juce::var& extra, const char* key)
+        {
+            const auto* object = extra.getDynamicObject();
+            return object != nullptr && object->hasProperty (key);
+        }
+
+        void setIfPresent (juce::DynamicObject& o, const char* key, const std::optional<juce::String>& value)
+        {
+            if (value)
+                o.setProperty (key, *value);
+        }
+
         // ---- enums ----
 
         const char* kindName (Cue::Kind k)
@@ -190,6 +220,7 @@ namespace a3t
             o->setProperty ("beatsPerBar", g.beatsPerBar);
             o->setProperty ("gridVersion", g.gridVersion);
             o->setProperty ("corrected", g.corrected);
+            setIfPresent (*o, "method", g.method);
             copyUnknown (*o, g.extra);
             return makeObject (o);
         }
@@ -202,7 +233,9 @@ namespace a3t
             g.beatsPerBar = intOr (v["beatsPerBar"], g.beatsPerBar);
             g.gridVersion = intOr (v["gridVersion"], g.gridVersion);
             g.corrected = boolOr (v["corrected"], g.corrected);
-            g.extra = unknownKeys (v, { "firstBeat", "bpm", "beatsPerBar", "gridVersion", "corrected" });
+            g.method = optionalString (v, "method");
+            g.extra = unknownKeys (v, withStringKeys ({ "firstBeat", "bpm", "beatsPerBar", "gridVersion", "corrected" },
+                                                      v, { "method" }));
             return g;
         }
 
@@ -278,6 +311,32 @@ namespace a3t
                 a.sections = attachmentRefFromVar (v["sections"]);
             a.extra = unknownKeys (v, { "bpm", "key", "grid", "loudness", "waveform", "sections" });
             return a;
+        }
+
+        // ---- stem source (v1.2) ----
+
+        juce::var stemSourceToVar (const StemSource& s)
+        {
+            auto* o = new juce::DynamicObject();
+            // A method of another type was kept among the unknown keys; copyUnknown writes it back.
+            if (! keptAsUnknown (s.extra, "method"))
+                o->setProperty ("method", s.method);
+            setIfPresent (*o, "modelSet", s.modelSet);
+            setIfPresent (*o, "separatorVersion", s.separatorVersion);
+            setIfPresent (*o, "createdAt", s.createdAt);
+            copyUnknown (*o, s.extra);
+            return makeObject (o);
+        }
+
+        StemSource stemSourceFromVar (const juce::var& v)
+        {
+            StemSource s;
+            s.method = stringOr (v["method"]);
+            s.modelSet = optionalString (v, "modelSet");
+            s.separatorVersion = optionalString (v, "separatorVersion");
+            s.createdAt = optionalString (v, "createdAt");
+            s.extra = unknownKeys (v, withStringKeys ({}, v, { "method", "modelSet", "separatorVersion", "createdAt" }));
+            return s;
         }
 
         // ---- cues, loops, phrases ----
@@ -445,12 +504,18 @@ namespace a3t
             d.revision = intOr (v["revision"], 0);
             d.track = trackFromVar (v["track"]);
             d.analysis = analysisFromVar (v["analysis"]);
+            if (v["stemSource"].getDynamicObject() != nullptr)
+                d.stemSource = stemSourceFromVar (v["stemSource"]);
             d.stems = stemsFromVar (v["stems"]);
             d.cues = cuesFromVar (v["cues"]);
             d.loops = loopsFromVar (v["loops"]);
             d.phrases = phrasesFromVar (v["phrases"]);
             d.events = eventsFromVar (v["events"]);
-            d.extra = unknownKeys (v, knownTopKeys);
+            // A stemSource that is not an object stays an unknown key, for checkProvenance to name.
+            auto known = knownTopKeys;
+            if (d.stemSource)
+                known.add ("stemSource");
+            d.extra = unknownKeys (v, known);
             return d;
         }
     }
@@ -591,6 +656,8 @@ namespace a3t
         o->setProperty ("revision", d.revision);
         o->setProperty ("track", trackToVar (d.track));
         o->setProperty ("analysis", analysisToVar (d.analysis));
+        if (d.stemSource)
+            o->setProperty ("stemSource", stemSourceToVar (*d.stemSource));
         o->setProperty ("stems", stemsToVar (d.stems));
         o->setProperty ("cues", cuesToVar (d.cues));
         o->setProperty ("loops", loopsToVar (d.loops));
