@@ -1079,6 +1079,7 @@ TEST (Cli, BuildRefusesBadStemSourceOptions)
         { "--separator-version", "v1" },
         { "--created-at", "2026-10-29T19:24:10Z" },
         { "--stem-source", "ni-stems", "--model-set", "space4" },
+        { "--stem-source", "artist-stems", "--model-set", "space4" },
         { "--stem-source", "unknown", "--created-at", "2026-10-29 19:24" },
         { "--stem-source", "a3-stem-separator", "--model-set", "" },
         { "--grid-method", "madmom" },
@@ -1117,6 +1118,27 @@ TEST (Cli, AddSetsTheStemSourceAloneWithoutTouchingTheAudio)
     EXPECT_EQ (after.stemSource->createdAt, juce::String ("2026-10-29T19:24:10Z"));
     EXPECT_EQ (after.revision, before.revision);
     EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+}
+
+TEST (Cli, AddAcceptsArtistStems)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto a = run (t, { "add", path (file), "--stem-source", "artist-stems" });
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    EXPECT_EQ (openTrack (file).data.stemSource->method, "artist-stems");
+    EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+}
+
+TEST (Cli, BuildAcceptsArtistStems)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    args.addArray ({ "--stem-source", "artist-stems" });
+    const auto b = run (t, args);
+    ASSERT_EQ (b.exitCode, 0) << b.err;
+    EXPECT_EQ (openTrack (out).data.stemSource->method, "artist-stems");
 }
 
 TEST (Cli, AddCombinesTheStemSourceWithTheAttachments)

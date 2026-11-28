@@ -164,7 +164,7 @@ TEST (StemSource, TheCheckAcceptsEveryListedValueAndNothingAbsent)
 {
     EXPECT_TRUE (checkProvenance (A3tData {}).isEmpty());
     EXPECT_TRUE (checkProvenance (withProvenance()).isEmpty());
-    for (const auto* method : { "a3-stem-separator", "ni-stems", "loose-files", "unknown" })
+    for (const auto* method : { "a3-stem-separator", "ni-stems", "loose-files", "artist-stems", "unknown" })
     {
         A3tData d;
         d.stemSource = StemSource { method, {}, {}, {}, {} };
@@ -255,6 +255,21 @@ TEST (StemSource, VerifyNamesAnUnknownMethodInAStoredFile)
     const auto file = writtenWith (t, provenance);
     ASSERT_TRUE (verifyTrack (file).ok);
     patchBytes (file, "\"loose-files\"", "\"loose-filez\"");
+    ASSERT_EQ (openTrack (file).status, Status::ok);
+    const auto v = verifyTrack (file);
+    EXPECT_FALSE (v.ok);
+    EXPECT_TRUE (v.error.contains ("stemSource.method")) << v.error;
+}
+
+TEST (StemSource, VerifyAcceptsArtistStemsAndRefusesItMisspelled)
+{
+    TempDir t;
+    auto provenance = withProvenance();
+    provenance.stemSource->method = "artist-stems";
+    const auto file = writtenWith (t, provenance);
+    ASSERT_TRUE (verifyTrack (file).ok);
+    EXPECT_EQ (openTrack (file).data.stemSource->method, "artist-stems");
+    patchBytes (file, "\"artist-stems\"", "\"artist-stemz\"");
     ASSERT_EQ (openTrack (file).status, Status::ok);
     const auto v = verifyTrack (file);
     EXPECT_FALSE (v.ok);
