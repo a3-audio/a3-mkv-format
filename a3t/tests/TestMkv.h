@@ -115,6 +115,15 @@ inline std::vector<std::string> packetsOf (const juce::File& file, int track, in
     return packets;
 }
 
+// Every packet of the first `tracks` audio tracks.
+inline std::vector<std::vector<std::string>> packetsOfAll (const juce::File& file, int tracks)
+{
+    std::vector<std::vector<std::string>> all;
+    for (int i = 0; i < tracks; ++i)
+        all.push_back (packetsOf (file, i, 100000));
+    return all;
+}
+
 inline juce::MemoryBlock bytesOf (const juce::File& f)
 {
     juce::MemoryBlock block;

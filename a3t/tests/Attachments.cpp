@@ -44,14 +44,6 @@ namespace
         return r.output;
     }
 
-    std::vector<std::vector<std::string>> packetsOfAll (const juce::File& file, int tracks)
-    {
-        std::vector<std::vector<std::string>> all;
-        for (int i = 0; i < tracks; ++i)
-            all.push_back (packetsOf (file, i, 100000));
-        return all;
-    }
-
     juce::uint16 u16At (const juce::MemoryBlock& b, size_t at)
     {
         const auto* p = static_cast<const unsigned char*> (b.getData()) + at;
