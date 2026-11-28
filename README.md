@@ -33,6 +33,9 @@ a3t build --no-original --stem1 s1.flac --stem2 s2.flac --out two.a3mkv   # trac
 a3t build --original o.flac --stem1 s1.flac ... --stem6 s6.flac --out six.a3mkv   # up to --stem16
 a3t build ... --waveform waveform.bin --features sections.bin   # with the analysis attachments (below)
 a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or replace them; audio copied, not re-encoded
+a3t build ... --stem-source a3-stem-separator --model-set space4 --separator-version v0.3-12-gabc1234 \
+          --created-at 2026-10-29T19:24:10Z --grid-method btrack   # how the stems and the grid were made (below)
+a3t add song.a3mkv --stem-source ni-stems [--grid-method manual]     # set them on an existing file, alone or with the blobs
 a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original,
                                          # waveform, sections, rate, frames
 a3t verify song.a3mkv                    # the writer's checks: names, FLAC stems, exact lengths, a3t.json
@@ -70,6 +73,49 @@ within one column of the file's length, and no feature frame may start after the
 carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode) is refused by that
 verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
 is dropped by `merge`, `add` and `rewriteMetadata`, since the writer sets the pointers from the attachments it writes.
+
+## Stem source and grid method (format v1.2)
+
+Two optional fields record how a file's stems and its beat grid were made. Both are additive: a file without them
+is a valid v1 file and stays byte for byte the same through a read and a write, and the format's major version
+stays 1.
+
+```json
+"stemSource": { "method": "a3-stem-separator", "modelSet": "space4",
+                "separatorVersion": "v0.3-12-gabc1234", "createdAt": "2026-10-29T19:24:10Z" },
+"analysis": { "grid": { "firstBeat": 0.412, "bpm": 126, "method": "btrack", ... } }
+```
+
+| Field | Values |
+|---|---|
+| `stemSource.method` | required inside `stemSource`: `a3-stem-separator`, `ni-stems`, `loose-files` or `unknown` |
+| `stemSource.modelSet` | optional string, for example `space4`; only meaningful for `a3-stem-separator` |
+| `stemSource.separatorVersion` | optional string, for example the separator's `git describe` |
+| `stemSource.createdAt` | optional ISO-8601 UTC time, `YYYY-MM-DDTHH:MM:SSZ` (a fraction of a second is allowed) |
+| `analysis.grid.method` | optional: `btrack`, `manual` or `unknown` |
+
+The reader takes every value as stored, a method it does not know too, and writes it back unchanged; a value of the
+wrong type (a number for `method`, a `stemSource` that is not an object) is kept as an unknown key. `verify` and the
+writer refuse what the table does not allow (an unknown method, a missing `stemSource.method`, a `createdAt` that is
+not a UTC time, a value of the wrong type), naming the field. Since every write verifies, `merge`, `add` and
+`rewriteMetadata` refuse such a file too and leave it as it was. `verify` does not check that `modelSet` goes with
+`a3-stem-separator`; the CLI does.
+
+`a3t build` sets them with `--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]` and
+`--grid-method M` (which needs an `analysis.grid` in `--meta`); the options override what the meta file says.
+`a3t add FILE` takes the same options, alone or together with `--waveform`/`--features`: `--stem-source` replaces
+the whole `stemSource` (a model set the option does not repeat is gone), `--grid-method` sets the method of the
+file's grid (a file without `analysis.grid` is refused). Everything else in a3t.json stays, `revision` included;
+the audio is copied packet for packet and the result is verified, as for the attachments. `--model-set`,
+`--separator-version` and `--created-at` need `--stem-source`, and `--model-set` only goes with
+`a3-stem-separator`. In the library: `WriteRequest::data.stemSource` / `data.analysis.grid->method`, and
+`addToTrack` with `TrackAdditions` (`addAttachments` is the same call for the blobs alone).
+
+An older a3t (before v1.2) reads such a file as status ok, ignores both fields, and keeps them as unknown keys,
+so its `merge`, `add` and `rewriteMetadata` write them back unchanged.
+
+A `merge` that takes the rig's `grid` takes it as a whole: a grid from the sidecar without a `method` leaves the
+merged grid without one.
 
 ## Analysis attachments (format v1.1)
 
