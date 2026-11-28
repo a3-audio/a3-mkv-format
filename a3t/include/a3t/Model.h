@@ -88,6 +88,15 @@ namespace a3t
         double lengthSeconds = 0.0;
     };
 
+    // v1.3: one tag of the source file, as it was read there (name and value verbatim, case kept). checkTags says
+    // whether it fits the limits; the reader keeps it as stored either way.
+    struct SourceTag
+    {
+        juce::String name, value;
+        juce::var extra;
+    };
+    constexpr int maxSourceTags = 256, maxTagNameBytes = 256, maxTagValueBytes = 4096;
+
     struct TrackInfo
     {
         juce::String title, artist, album, albumArtist, genre, label, remixer, composer, lyricist,
@@ -96,6 +105,7 @@ namespace a3t
         double gainDb = 0.0;
         juce::StringArray myTags;
         AudioInfo audio;
+        std::vector<SourceTag> tags;   // v1.3: every tag of the source file, in order, duplicates kept; empty = absent
         juce::var trackExtra;   // unknown keys of "track", kept on rewrite
     };
 
@@ -165,4 +175,20 @@ namespace a3t
     // know, a missing method, a createdAt that is not a UTC timestamp, or a value of the wrong type (which the reader
     // keeps among the unknown keys). An error naming the field, or empty. The writer and verifyTrack apply it.
     juce::String checkProvenance (const A3tData&);
+
+    // Strict UTF-8: no overlong forms, surrogates or code points above U+10FFFF.
+    bool isValidUtf8 (const char* bytes);
+
+    // track.tags (v1.3) against the limits: at most maxSourceTags entries; a name of 1 to maxTagNameBytes bytes without
+    // '='; a value of 0 to maxTagValueBytes bytes; both valid UTF-8 without control characters (Unicode Cc: U+0000 to
+    // U+001F and U+007F to U+009F, TAB and LF included). A list the reader could not take (kept among the unknown
+    // keys) is refused too. An error naming the entry, track.tags[i], or empty.
+    juce::String checkTags (const TrackInfo&);
+
+    // Sets track.tags as a whole; a stored list the reader could not take (kept among the unknown keys) goes too.
+    void replaceTags (TrackInfo&, std::vector<SourceTag>);
+
+    // Everything the format restricts beyond its types: checkProvenance, then checkTags. The writer, addToTrack and
+    // verifyTrack apply it.
+    juce::String checkValues (const A3tData&);
 }

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace a3t
 {
@@ -54,12 +55,20 @@ namespace a3t
                 && a.sourceId == b.sourceId;
         }
 
+        bool same (const SourceTag& a, const SourceTag& b)
+        {
+            return a.name == b.name && a.value == b.value && same (a.extra, b.extra);
+        }
+
+        template <typename Seq>
+        bool sameAll (const Seq& a, const Seq& b);
+
         bool same (const TrackInfo& a, const TrackInfo& b)
         {
             return sameStrings (a, b) && a.year == b.year && a.trackNo == b.trackNo
                 && a.discNo == b.discNo && a.rating == b.rating && a.playCount == b.playCount
                 && a.gainDb == b.gainDb && a.myTags == b.myTags && same (a.audio, b.audio)
-                && same (a.trackExtra, b.trackExtra);
+                && sameAll (a.tags, b.tags) && same (a.trackExtra, b.trackExtra);
         }
 
         bool same (const Cue& a, const Cue& b)
@@ -215,6 +224,52 @@ namespace a3t
             return {};
         }
 
+        // The length of a strict UTF-8 sequence starting at `bytes`, or 0 where none starts.
+        int utf8SequenceLength (const unsigned char* bytes)
+        {
+            const auto lead = bytes[0];
+            if (lead < 0x80) return 1;
+            const auto continuation = [bytes] (int i) { return (bytes[i] & 0xc0) == 0x80; };
+            // The second byte's range rules out overlong forms (E0, F0), surrogates (ED) and code points above U+10FFFF (F4).
+            const auto secondIn = [bytes] (unsigned char low, unsigned char high) { return bytes[1] >= low && bytes[1] <= high; };
+            if (lead >= 0xc2 && lead <= 0xdf) return continuation (1) ? 2 : 0;
+            if (lead == 0xe0) return secondIn (0xa0, 0xbf) && continuation (2) ? 3 : 0;
+            if (lead == 0xed) return secondIn (0x80, 0x9f) && continuation (2) ? 3 : 0;
+            if (lead >= 0xe1 && lead <= 0xef) return continuation (1) && continuation (2) ? 3 : 0;
+            if (lead == 0xf0) return secondIn (0x90, 0xbf) && continuation (2) && continuation (3) ? 4 : 0;
+            if (lead == 0xf4) return secondIn (0x80, 0x8f) && continuation (2) && continuation (3) ? 4 : 0;
+            if (lead >= 0xf1 && lead <= 0xf3) return continuation (1) && continuation (2) && continuation (3) ? 4 : 0;
+            return 0;
+        }
+
+        bool isControl (juce::juce_wchar c) { return c < 0x20 || (c >= 0x7f && c <= 0x9f); }
+
+        // What is wrong with one name or value (`what`), or empty. The bytes are checked as stored, before JUCE decodes them.
+        juce::String checkTagText (const juce::String& text, const juce::String& what, size_t minBytes, size_t maxBytes)
+        {
+            const auto* raw = text.toRawUTF8();
+            const auto bytes = std::strlen (raw);
+            if (bytes < minBytes || bytes > maxBytes)
+                return what + " has " + juce::String ((juce::int64) bytes) + " bytes; it takes " + juce::String ((juce::int64) minBytes)
+                       + " to " + juce::String ((juce::int64) maxBytes);
+            if (! isValidUtf8 (raw))
+                return what + " is not valid UTF-8";
+            for (auto p = text.getCharPointer(); ! p.isEmpty(); ++p)
+                if (isControl (*p))
+                    return what + " holds a control character (U+" + juce::String::toHexString ((int) *p).paddedLeft ('0', 4).toUpperCase() + ")";
+            return {};
+        }
+
+        juce::String checkTag (const SourceTag& tag, size_t index)
+        {
+            const auto entry = "track.tags[" + juce::String ((juce::int64) index) + "]";
+            if (const auto error = checkTagText (tag.name, entry + " name", 1, (size_t) maxTagNameBytes); error.isNotEmpty())
+                return error;
+            if (tag.name.containsChar ('='))
+                return entry + " name \"" + tag.name + "\" holds '='";
+            return checkTagText (tag.value, entry + " value", 0, (size_t) maxTagValueBytes);
+        }
+
         juce::String checkGridMethod (const Analysis& a)
         {
             if (! a.grid)
@@ -252,6 +307,50 @@ namespace a3t
         if (const auto error = checkStemSource (d); error.isNotEmpty())
             return error;
         return checkGridMethod (d.analysis);
+    }
+
+    bool isValidUtf8 (const char* bytes)
+    {
+        const auto* p = reinterpret_cast<const unsigned char*> (bytes);
+        while (*p != 0)
+        {
+            const auto length = utf8SequenceLength (p);
+            if (length == 0)
+                return false;
+            p += length;
+        }
+        return true;
+    }
+
+    juce::String checkTags (const TrackInfo& t)
+    {
+        if (keptAsUnknown (t.trackExtra, "tags"))
+            return "track.tags is not a list of {\"name\", \"value\"} strings";
+        if (t.tags.size() > (size_t) maxSourceTags)
+            return "track.tags has " + juce::String ((juce::int64) t.tags.size()) + " entries; the cap is "
+                   + juce::String (maxSourceTags);
+        for (size_t i = 0; i < t.tags.size(); ++i)
+            if (const auto error = checkTag (t.tags[i], i); error.isNotEmpty())
+                return error;
+        return {};
+    }
+
+    void replaceTags (TrackInfo& t, std::vector<SourceTag> tags)
+    {
+        t.tags = std::move (tags);
+        const auto* extra = t.trackExtra.getDynamicObject();
+        if (extra == nullptr || ! extra->hasProperty ("tags"))
+            return;
+        auto rest = extra->clone();
+        rest->removeProperty ("tags");
+        t.trackExtra = rest->getProperties().isEmpty() ? juce::var() : juce::var (rest.release());
+    }
+
+    juce::String checkValues (const A3tData& d)
+    {
+        if (const auto error = checkProvenance (d); error.isNotEmpty())
+            return error;
+        return checkTags (d.track);
     }
 
     juce::int64 lengthFramesAt (const AudioInfo& audio, int sampleRate)

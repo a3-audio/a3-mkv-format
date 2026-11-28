@@ -128,6 +128,39 @@ namespace a3t
             return tags;
         }
 
+        // ---- source tags (v1.3) ----
+
+        juce::var sourceTagsToVar (const std::vector<SourceTag>& tags)
+        {
+            juce::Array<juce::var> arr;
+            for (const auto& tag : tags)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("name", tag.name);
+                o->setProperty ("value", tag.value);
+                copyUnknown (*o, tag.extra);
+                arr.add (makeObject (o));
+            }
+            return arr;
+        }
+
+        // The list as stored, or nothing when it is not a list of objects with a string name and a string value; then
+        // the whole key stays among the track's unknown keys, so it survives a rewrite and checkTags can name it.
+        std::optional<std::vector<SourceTag>> sourceTagsFromVar (const juce::var& v)
+        {
+            const auto* arr = v.getArray();
+            if (arr == nullptr)
+                return std::nullopt;
+            std::vector<SourceTag> tags;
+            for (const auto& entry : *arr)
+            {
+                if (entry.getDynamicObject() == nullptr || ! entry["name"].isString() || ! entry["value"].isString())
+                    return std::nullopt;
+                tags.push_back ({ entry["name"].toString(), entry["value"].toString(), unknownKeys (entry, { "name", "value" }) });
+            }
+            return tags;
+        }
+
         juce::var sourceToVar (const TrackInfo& t)
         {
             auto* o = new juce::DynamicObject();
@@ -601,6 +634,9 @@ namespace a3t
         if (t.sourceService.isNotEmpty() || t.sourceId.isNotEmpty())
             o->setProperty ("source", sourceToVar (t));
         o->setProperty ("audio", audioToVar (t.audio));
+        // Last, where an older reader that keeps it as an unknown key writes it back.
+        if (! t.tags.empty())
+            o->setProperty ("tags", sourceTagsToVar (t.tags));
         copyUnknown (*o, t.trackExtra);
         return makeObject (o);
     }
@@ -614,7 +650,13 @@ namespace a3t
         t.sourceService = stringOr (v["source"]["service"]);
         t.sourceId = stringOr (v["source"]["id"]);
         t.audio = audioFromVar (v["audio"]);
-        t.trackExtra = unknownKeys (v, knownTrackKeys);
+        auto known = knownTrackKeys;
+        if (auto tags = sourceTagsFromVar (v["tags"]))
+        {
+            t.tags = std::move (*tags);
+            known.add ("tags");
+        }
+        t.trackExtra = unknownKeys (v, known);
         return t;
     }
 

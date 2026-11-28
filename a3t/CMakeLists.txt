@@ -36,7 +36,7 @@ if(A3T_LIBRARY_ONLY)
     return()
 endif()
 
-add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp tests/Attachments.cpp tests/StemSource.cpp)
+add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp tests/Attachments.cpp tests/StemSource.cpp tests/TrackTags.cpp)
 target_link_libraries(a3t-tests PRIVATE a3t GTest::gtest_main)
 # The writer tests inspect the container through the internal libav helpers.
 target_include_directories(a3t-tests PRIVATE src)

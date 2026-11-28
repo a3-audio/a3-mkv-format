@@ -335,7 +335,7 @@ namespace
             return error;
         if (const auto error = checkLengths (file, audioTracks, frames, copiedCodec); error.isNotEmpty())
             return error;
-        if (const auto error = checkProvenance (data); error.isNotEmpty())
+        if (const auto error = checkValues (data); error.isNotEmpty())
             return error;
         return checkAnalysis (*format, data.analysis, audioTracks, frames);
     }
@@ -383,7 +383,7 @@ WriteResult verifyExisting (const juce::File& file)
         return failure ("the original cannot be decoded");
     if (const auto error = checkLengths (file, audioTracks, *frames, std::nullopt); error.isNotEmpty())
         return failure (error);
-    if (const auto error = checkProvenance (data); error.isNotEmpty())
+    if (const auto error = checkValues (data); error.isNotEmpty())
         return failure (error);
     if (const auto error = checkAnalysis (*format, data.analysis, audioTracks, *frames); error.isNotEmpty())
         return failure (error);
@@ -416,7 +416,7 @@ WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, S
     // A reader keeps maxEvents; more would be written, verified against the same text, and cut on the next read.
     if (data.events.size() > (size_t) maxEvents)
         return failure (juce::String ((juce::int64) data.events.size()) + " events; the cap is " + juce::String (maxEvents));
-    if (const auto error = checkProvenance (data); error.isNotEmpty())
+    if (const auto error = checkValues (data); error.isNotEmpty())
         return failure (error);
     if (const auto error = writeFile (temporary.path(), sources, data, attachments, (double) frames / rate);
         error.isNotEmpty())

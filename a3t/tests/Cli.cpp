@@ -1165,3 +1165,118 @@ TEST (Cli, AddRefusesBadStemSourceOptionsAndWritesNothing)
     EXPECT_TRUE (noGrid.err.contains ("grid")) << noGrid.err;
     EXPECT_EQ (bytesOf (file), before);
 }
+
+// ---- source tags (v1.3) ----
+
+TEST (Cli, BuildRecordsEveryTagInOrderSplitAtTheFirstEquals)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    args.addArray ({ "--tag", "A=b=c", "--tag", "COMMENT=", "--tag", "a=lower", "--tag", "A=again" });
+    const auto b = run (t, args);
+    ASSERT_EQ (b.exitCode, 0) << b.err;
+    const auto tags = openTrack (out).data.track.tags;
+    ASSERT_EQ (tags.size(), 4u);
+    EXPECT_EQ (tags[0].name, "A");
+    EXPECT_EQ (tags[0].value, "b=c");
+    EXPECT_EQ (tags[1].name, "COMMENT");
+    EXPECT_EQ (tags[1].value, "");
+    EXPECT_EQ (tags[2].name, "a");
+    EXPECT_EQ (tags[3].value, "again");
+
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (info.out.contains ("tags: 4")) << info.out;
+    EXPECT_TRUE (info.out.contains ("\"value\": \"b=c\"")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+}
+
+TEST (Cli, BuildTagsReplaceThoseOfTheMetaFile)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    writeMeta (t, R"({"track":{"title":"Cli Title","tags":[{"name":"OLD","value":"x"}]}})");
+    const auto keep = run (t, args);
+    ASSERT_EQ (keep.exitCode, 0) << keep.err;
+    ASSERT_EQ (openTrack (out).data.track.tags.size(), 1u);
+
+    out.deleteFile();
+    args.addArray ({ "--tag", "NEW=y" });
+    const auto replaced = run (t, args);
+    ASSERT_EQ (replaced.exitCode, 0) << replaced.err;
+    const auto tags = openTrack (out).data.track.tags;
+    ASSERT_EQ (tags.size(), 1u);
+    EXPECT_EQ (tags[0].name, "NEW");
+}
+
+TEST (Cli, InfoCountsNoTagsOnAFileWithout)
+{
+    TempDir t;
+    const auto info = run (t, { "info", path (built (t)) });
+    EXPECT_TRUE (info.out.contains ("tags: 0")) << info.out;
+}
+
+TEST (Cli, BuildRefusesBadTags)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    const auto base = buildArgs (t, out);
+    const std::vector<juce::StringArray> usageErrors {
+        { "--tag", "NOEQUALS" },
+        { "--tag", "=value" },
+        { "--tag", "A\tB=v" },
+        { "--tag", "A=line\nbreak" },
+        { "--tag", juce::String::repeatedString ("n", 257) + "=v" },
+        { "--tag", "N=" + juce::String::repeatedString ("v", 4097) },
+    };
+    for (const auto& extra : usageErrors)
+    {
+        auto args = base;
+        args.addArray (extra);
+        const auto b = run (t, args);
+        EXPECT_EQ (b.exitCode, 1) << extra.joinIntoString (" ") << "\n" << b.err;
+        EXPECT_FALSE (out.exists()) << extra.joinIntoString (" ");
+    }
+    auto tooMany = base;
+    for (int i = 0; i < 257; ++i)
+        tooMany.addArray ({ "--tag", "N=" + juce::String (i) });
+    EXPECT_EQ (run (t, tooMany).exitCode, 1);
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, AddReplacesTheTagsWithoutTouchingTheAudioOrTheRevision)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    args.addArray ({ "--tag", "OLD1=x", "--tag", "OLD2=y" });
+    ASSERT_EQ (run (t, args).exitCode, 0);
+    const auto packets = packetsOfAll (out, 5);
+    const auto before = openTrack (out).data;
+
+    const auto a = run (t, { "add", path (out), "--tag", "COPYRIGHT=(c) 2026", "--tag", "URL=https://x.org/?a=b" });
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    EXPECT_EQ (packetsOfAll (out, 5), packets);
+    const auto after = openTrack (out).data;
+    ASSERT_EQ (after.track.tags.size(), 2u);
+    EXPECT_EQ (after.track.tags[0].name, "COPYRIGHT");
+    EXPECT_EQ (after.track.tags[1].value, "https://x.org/?a=b");
+    EXPECT_EQ (after.revision, before.revision);
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+
+    // Without --tag, add leaves them alone.
+    ASSERT_EQ (run (t, { "add", path (out), "--stem-source", "ni-stems" }).exitCode, 0);
+    EXPECT_EQ (openTrack (out).data.track.tags.size(), 2u);
+}
+
+TEST (Cli, AddRefusesBadTagsAndWritesNothing)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    EXPECT_EQ (run (t, { "add", path (file), "--tag", "NOEQUALS" }).exitCode, 1);
+    EXPECT_EQ (run (t, { "add", path (file), "--tag", "A=ok", "--tag", "=v" }).exitCode, 1);
+    EXPECT_EQ (run (t, { "add", path (file), "--tag", "A=x\ny" }).exitCode, 1);
+    EXPECT_EQ (bytesOf (file), before);
+}

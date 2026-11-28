@@ -34,12 +34,14 @@ namespace
         "             of that name: ./empty); --no-original needs at least --stem1\n"
         "             [--waveform waveform.bin] [--features sections.bin]\n"
         "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
-        "             [--grid-method METHOD]\n"
+        "             [--grid-method METHOD] [--tag NAME=VALUE ...]\n"
         "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]\n"
         "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
-        "             [--grid-method METHOD]   (at least one)\n"
+        "             [--grid-method METHOD] [--tag NAME=VALUE ...]   (at least one)\n"
         "             stem source: a3-stem-separator, ni-stems, loose-files, artist-stems, unknown\n"
         "             (--model-set only with a3-stem-separator); grid method: btrack, manual, unknown; ISO: 2026-10-29T19:24:10Z\n"
+        "             --tag: one source tag, split at the first '=' (repeatable, kept in order); on add the given\n"
+        "             tags replace all of the file's\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -63,24 +65,34 @@ namespace
         return exitFailure;
     }
 
-    // Flags that take a value, flags that do not, and the positional arguments in between.
+    // Flags that take a value, flags that may be given more than once, flags that take no value, and the positional
+    // arguments in between.
     struct Options
     {
         std::map<juce::String, juce::String> values;
+        std::map<juce::String, juce::StringArray> lists;   // the values of a repeatable flag, in order
         std::set<juce::String> switches;
         juce::StringArray positional;
         juce::String error;
 
-        bool has (const juce::String& name) const { return values.count (name) > 0 || switches.count (name) > 0; }
+        bool has (const juce::String& name) const
+        {
+            return values.count (name) > 0 || lists.count (name) > 0 || switches.count (name) > 0;
+        }
         juce::String value (const juce::String& name) const
         {
             const auto it = values.find (name);
             return it == values.end() ? juce::String() : it->second;
         }
+        juce::StringArray all (const juce::String& name) const
+        {
+            const auto it = lists.find (name);
+            return it == lists.end() ? juce::StringArray() : it->second;
+        }
     };
 
     Options parseOptions (const juce::StringArray& args, const juce::StringArray& valueFlags,
-                          const juce::StringArray& switchFlags)
+                          const juce::StringArray& switchFlags, const juce::StringArray& repeatableFlags = {})
     {
         Options options;
         for (int i = 0; i < args.size() && options.error.isEmpty(); ++i)
@@ -90,10 +102,12 @@ namespace
                 options.positional.add (arg);
             else if (switchFlags.contains (arg))
                 options.switches.insert (arg);
-            else if (! valueFlags.contains (arg))
+            else if (! valueFlags.contains (arg) && ! repeatableFlags.contains (arg))
                 options.error = "unknown option " + arg;
             else if (i + 1 >= args.size() || args[i + 1].startsWith ("--"))
                 options.error = "option " + arg + " needs a value";
+            else if (repeatableFlags.contains (arg))
+                options.lists[arg].add (args[++i]);
             else if (options.has (arg))
                 options.error = "option " + arg + " given twice";
             else
@@ -208,6 +222,28 @@ namespace
         if (! a3t::isGridMethod (options.value ("--grid-method")))
             return "--grid-method takes btrack, manual or unknown";
         provenance.gridMethod = options.value ("--grid-method");
+        return {};
+    }
+
+    // --- source tags (build, add) -------------------------------------------------------------------
+
+    const juce::String tagFlag = "--tag";
+
+    // Every --tag NAME=VALUE, split at the first '=', in the order given, checked against the format's limits;
+    // a usage error text, or empty.
+    juce::String parseTags (const Options& options, std::vector<a3t::SourceTag>& tags)
+    {
+        a3t::TrackInfo given;
+        for (const auto& text : options.all (tagFlag))
+        {
+            const auto equals = text.indexOfChar ('=');
+            if (equals < 0)
+                return tagFlag + " takes NAME=VALUE: " + text;
+            given.tags.push_back ({ text.substring (0, equals), text.substring (equals + 1), {} });
+        }
+        if (const auto error = a3t::checkTags (given); error.isNotEmpty())
+            return tagFlag + ": " + error;
+        tags = std::move (given.tags);
         return {};
     }
 
@@ -329,7 +365,7 @@ namespace
 
     int build (const juce::StringArray& args)
     {
-        const auto options = parseOptions (args, buildValueFlags(), { "--no-original" });
+        const auto options = parseOptions (args, buildValueFlags(), { "--no-original" }, { tagFlag });
         if (options.error.isNotEmpty() || options.positional.size() > 0)
             return usageError (options.error.isNotEmpty() ? options.error : "unexpected argument " + options.positional[0]);
         if (const auto missing = missingOf (options, { "--out" }); missing.isNotEmpty())
@@ -347,6 +383,9 @@ namespace
         Provenance provenance;
         if (const auto error = parseProvenance (options, provenance); error.isNotEmpty())
             return usageError (error);
+        std::vector<a3t::SourceTag> tags;
+        if (const auto error = parseTags (options, tags); error.isNotEmpty())
+            return usageError (error);
 
         juce::String error;
         if (! parseMeta (fileArg (options.value ("--meta")), options.has ("--meta"), request.data, error))
@@ -361,6 +400,8 @@ namespace
                 return failure ("--grid-method needs an analysis.grid in the meta file");
             request.data.analysis.grid->method = provenance.gridMethod;
         }
+        if (options.has (tagFlag))
+            a3t::replaceTags (request.data.track, std::move (tags));
 
         request.noOriginal = options.has ("--no-original");
         if (! request.noOriginal)
@@ -385,16 +426,21 @@ namespace
     {
         juce::StringArray valueFlags { "--waveform", "--features" };
         valueFlags.addArray (provenanceFlags);
-        const auto options = parseOptions (args, valueFlags, {});
+        const auto options = parseOptions (args, valueFlags, {}, { tagFlag });
         if (options.error.isNotEmpty() || options.positional.size() != 1)
             return usageError (options.error.isNotEmpty() ? options.error : "add takes one FILE");
-        if (! hasAny (options, { "--waveform", "--features", "--stem-source", "--grid-method" }))
-            return usageError ("add needs --waveform, --features, --stem-source or --grid-method");
+        if (! hasAny (options, { "--waveform", "--features", "--stem-source", "--grid-method", tagFlag }))
+            return usageError ("add needs --waveform, --features, --stem-source, --grid-method or --tag");
         Provenance provenance;
         if (const auto error = parseProvenance (options, provenance); error.isNotEmpty())
             return usageError (error);
+        std::vector<a3t::SourceTag> tags;
+        if (const auto error = parseTags (options, tags); error.isNotEmpty())
+            return usageError (error);
 
-        a3t::TrackAdditions additions { {}, provenance.stemSource, provenance.gridMethod };
+        a3t::TrackAdditions additions { {}, provenance.stemSource, provenance.gridMethod, std::nullopt };
+        if (options.has (tagFlag))
+            additions.tags = std::move (tags);
         if (const auto error = loadAnalysis (options, additions.attachments); error.isNotEmpty())
             return failure (error);
         const auto file = fileArg (options.positional[0]);
@@ -439,7 +485,8 @@ namespace
         if (opened.status == a3t::Status::ok)
             std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n"
                       << pointerLine ("waveform", opened.data.analysis.waveform) << "\n"
-                      << pointerLine ("sections", opened.data.analysis.sections) << "\n";
+                      << pointerLine ("sections", opened.data.analysis.sections) << "\n"
+                      << "tags: " << (juce::int64) opened.data.track.tags.size() << "\n";
         std::cout
                   << "rate: " << opened.layout.sampleRate << "\n"
                   << "frames: " << opened.layout.lengthFrames << "\n"

@@ -36,7 +36,8 @@ namespace a3t
         juce::File cover;   // optional: JPEG or PNG
         AnalysisAttachments attachments;   // optional: waveform.bin and sections.bin; must fit the file (checkWaveform, ...)
         juce::File output;
-        // data.stemSource and data.analysis.grid->method (v1.2) are written as given; checkProvenance must pass.
+        // data.stemSource and data.analysis.grid->method (v1.2) and data.track.tags (v1.3) are written as given;
+        // checkValues must pass.
     };
 
     struct WriteResult
@@ -79,13 +80,14 @@ namespace a3t
         AnalysisAttachments attachments;
         std::optional<StemSource> stemSource;     // replaces a3t.json's stemSource as a whole
         std::optional<juce::String> gridMethod;   // sets analysis.grid.method; the file must have a grid
+        std::optional<std::vector<SourceTag>> tags;   // replaces track.tags as a whole (v1.3)
 
-        bool empty() const { return attachments.empty() && ! stemSource && ! gridMethod; }
+        bool empty() const { return attachments.empty() && ! stemSource && ! gridMethod && ! tags; }
     };
 
-    // addAttachments, extended by the v1.2 fields: a3t.json changes in these fields and the attachments' pointers
-    // only (revision included). Refused, with the file untouched, when there is nothing to add, a value fails
-    // checkProvenance, a grid method is given for a file without analysis.grid, or as addAttachments refuses.
+    // addAttachments, extended by the v1.2 fields and track.tags: a3t.json changes in these fields and the attachments'
+    // pointers only (revision included). Refused, with the file untouched, when there is nothing to add, a value fails
+    // checkValues, a grid method is given for a file without analysis.grid, or as addAttachments refuses.
     WriteResult addToTrack (const juce::File& a3mkv, const TrackAdditions&);
 
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
