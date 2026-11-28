@@ -67,7 +67,7 @@ namespace a3t
 
     // v1.2: how the stems were made. Read as stored, whatever the value; checkProvenance says whether it is one the
     // format knows. Absent members stay absent on a round trip.
-    inline constexpr const char* stemSourceMethods[] = { "a3-stem-separator", "ni-stems", "loose-files", "unknown" };
+    inline constexpr const char* stemSourceMethods[] = { "a3-stem-separator", "ni-stems", "loose-files", "artist-stems", "unknown" };
     inline constexpr const char* gridMethods[] = { "btrack", "manual", "unknown" };
     inline constexpr const char* separatorMethod = "a3-stem-separator";
 

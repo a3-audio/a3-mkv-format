@@ -38,8 +38,8 @@ namespace
         "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]\n"
         "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
         "             [--grid-method METHOD]   (at least one)\n"
-        "             stem source: a3-stem-separator, ni-stems, loose-files, unknown (--model-set only\n"
-        "             with a3-stem-separator); grid method: btrack, manual, unknown; ISO: 2026-10-29T19:24:10Z\n"
+        "             stem source: a3-stem-separator, ni-stems, loose-files, artist-stems, unknown\n"
+        "             (--model-set only with a3-stem-separator); grid method: btrack, manual, unknown; ISO: 2026-10-29T19:24:10Z\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -190,7 +190,7 @@ namespace
         a3t::StemSource s { options.value ("--stem-source"), valueIfGiven (options, "--model-set"),
                             valueIfGiven (options, "--separator-version"), valueIfGiven (options, "--created-at"), {} };
         if (! a3t::isStemSourceMethod (s.method))
-            return "--stem-source takes a3-stem-separator, ni-stems, loose-files or unknown";
+            return "--stem-source takes a3-stem-separator, ni-stems, loose-files, artist-stems or unknown";
         if (s.modelSet && s.method != a3t::separatorMethod)
             return "--model-set is only for --stem-source a3-stem-separator";
         if (s.createdAt && ! a3t::isUtcTimestamp (*s.createdAt))

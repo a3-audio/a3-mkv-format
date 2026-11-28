@@ -88,7 +88,7 @@ stays 1.
 
 | Field | Values |
 |---|---|
-| `stemSource.method` | required inside `stemSource`: `a3-stem-separator`, `ni-stems`, `loose-files` or `unknown` |
+| `stemSource.method` | required inside `stemSource`: `a3-stem-separator`, `ni-stems`, `loose-files`, `artist-stems` (stems rendered by the artist from their DAW) or `unknown` |
 | `stemSource.modelSet` | optional string, for example `space4`; only meaningful for `a3-stem-separator` |
 | `stemSource.separatorVersion` | optional string, for example the separator's `git describe` |
 | `stemSource.createdAt` | optional ISO-8601 UTC time, `YYYY-MM-DDTHH:MM:SSZ` (a fraction of a second is allowed) |
