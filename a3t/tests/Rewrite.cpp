@@ -430,5 +430,8 @@ TEST (Rewrite, RewriteRefusesEighteenTracks)
     const auto file = writeTestA3mkv (t.dir, maxStems + 1, false, 2000);
     ASSERT_EQ (openTrack (file).status, Status::ok);
     expectRefusedAndUntouched (file, dataOf (file), "18 tracks");
-    EXPECT_TRUE (rewriteMetadata (file, dataOf (file)).error.contains ("18 audio tracks"));
+    const auto error = rewriteMetadata (file, dataOf (file)).error;
+    EXPECT_TRUE (error.contains ("18 audio tracks")) << error;
+    EXPECT_TRUE (error.contains ("not 1 to 17")) << error;
+    EXPECT_FALSE (error.contains ("verification failed")) << error;
 }
