@@ -1040,3 +1040,106 @@ TEST (Cli, AddOfAWaveformThatDoesNotFitFailsAndWritesNothing)
     EXPECT_TRUE (a.err.contains ("3 tracks")) << a.err;
     EXPECT_EQ (bytesOf (file), before);
 }
+
+// ---- stem source and grid method (v1.2) ----
+
+namespace
+{
+    const juce::StringArray separatorOptions { "--stem-source", "a3-stem-separator", "--model-set", "space4",
+                                               "--separator-version", "v0.3-12-gabc1234",
+                                               "--created-at", "2026-10-29T19:24:10Z" };
+}
+
+TEST (Cli, BuildRecordsTheStemSourceAndTheGridMethod)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    writeMeta (t, R"({"track":{"title":"Cli Title"},"analysis":{"grid":{"firstBeat":0.1,"bpm":120}}})");
+    args.addArray (separatorOptions);
+    args.addArray ({ "--grid-method", "btrack" });
+    const auto b = run (t, args);
+    ASSERT_EQ (b.exitCode, 0) << b.err;
+    const auto info = run (t, { "info", path (out) });
+    for (const auto* expected : { "\"method\": \"a3-stem-separator\"", "\"modelSet\": \"space4\"",
+                                  "\"separatorVersion\": \"v0.3-12-gabc1234\"", "\"createdAt\": \"2026-10-29T19:24:10Z\"",
+                                  "\"method\": \"btrack\"" })
+        EXPECT_TRUE (info.out.contains (expected)) << expected << "\n" << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+}
+
+TEST (Cli, BuildRefusesBadStemSourceOptions)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    const auto base = buildArgs (t, out);
+    const std::vector<juce::StringArray> usageErrors {
+        { "--stem-source", "demucs-x" },
+        { "--model-set", "space4" },
+        { "--separator-version", "v1" },
+        { "--created-at", "2026-10-29T19:24:10Z" },
+        { "--stem-source", "ni-stems", "--model-set", "space4" },
+        { "--stem-source", "unknown", "--created-at", "2026-10-29 19:24" },
+        { "--stem-source", "a3-stem-separator", "--model-set", "" },
+        { "--grid-method", "madmom" },
+    };
+    for (const auto& extra : usageErrors)
+    {
+        auto args = base;
+        args.addArray (extra);
+        const auto b = run (t, args);
+        EXPECT_EQ (b.exitCode, 1) << extra.joinIntoString (" ") << "\n" << b.err;
+        EXPECT_FALSE (out.exists()) << extra.joinIntoString (" ");
+    }
+    auto noGrid = base;   // the meta file has no analysis.grid
+    noGrid.addArray ({ "--grid-method", "manual" });
+    const auto b = run (t, noGrid);
+    EXPECT_EQ (b.exitCode, 2) << b.err;
+    EXPECT_TRUE (b.err.contains ("grid")) << b.err;
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, AddSetsTheStemSourceAloneWithoutTouchingTheAudio)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto packets = packetsOfAll (file, 5);
+    const auto before = openTrack (file).data;
+
+    auto args = juce::StringArray { "add", path (file) };
+    args.addArray (separatorOptions);
+    const auto a = run (t, args);
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    EXPECT_EQ (packetsOfAll (file, 5), packets);
+    const auto after = openTrack (file).data;
+    ASSERT_TRUE (after.stemSource.has_value());
+    EXPECT_EQ (after.stemSource->method, "a3-stem-separator");
+    EXPECT_EQ (after.stemSource->createdAt, juce::String ("2026-10-29T19:24:10Z"));
+    EXPECT_EQ (after.revision, before.revision);
+    EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+}
+
+TEST (Cli, AddCombinesTheStemSourceWithTheAttachments)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto a = run (t, { "add", path (file), "--features", path (featuresFile (t)), "--stem-source", "ni-stems" });
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    const auto info = run (t, { "info", path (file) });
+    EXPECT_TRUE (info.out.contains ("sections: sections.bin, version 1")) << info.out;
+    EXPECT_TRUE (info.out.contains ("\"method\": \"ni-stems\"")) << info.out;
+}
+
+TEST (Cli, AddRefusesBadStemSourceOptionsAndWritesNothing)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    EXPECT_EQ (run (t, { "add", path (file), "--stem-source", "demucs-x" }).exitCode, 1);
+    EXPECT_EQ (run (t, { "add", path (file), "--model-set", "space4" }).exitCode, 1);
+    EXPECT_EQ (run (t, { "add", path (file), "--grid-method", "madmom" }).exitCode, 1);
+    const auto noGrid = run (t, { "add", path (file), "--grid-method", "manual" });
+    EXPECT_EQ (noGrid.exitCode, 2);
+    EXPECT_TRUE (noGrid.err.contains ("grid")) << noGrid.err;
+    EXPECT_EQ (bytesOf (file), before);
+}

@@ -131,7 +131,25 @@ WriteResult addAttachments (const juce::File& given, const AnalysisAttachments& 
 {
     if (analysis.empty())
         return failure ("nothing to add to " + given.getFullPathName() + " (give a waveform, section features or both)");
-    const auto existing = openTrack (resolvedTarget (given));
-    return rewrite (given, existing.data, analysis);
+    return addToTrack (given, { analysis, std::nullopt, std::nullopt });
+}
+
+WriteResult addToTrack (const juce::File& given, const TrackAdditions& additions)
+{
+    if (additions.empty())
+        return failure ("nothing to add to " + given.getFullPathName()
+                        + " (give a waveform, section features, a stem source or a grid method)");
+    auto data = openTrack (resolvedTarget (given)).data;
+    if (additions.stemSource)
+        data.stemSource = additions.stemSource;
+    if (additions.gridMethod)
+    {
+        if (! data.analysis.grid)
+            return failure ("cannot set the grid method of " + given.getFullPathName() + ": its a3t.json has no analysis.grid");
+        data.analysis.grid->method = additions.gridMethod;
+    }
+    if (const auto error = checkProvenance (data); error.isNotEmpty())
+        return failure ("cannot add to " + given.getFullPathName() + ": " + error);
+    return rewrite (given, data, additions.attachments);
 }
 }

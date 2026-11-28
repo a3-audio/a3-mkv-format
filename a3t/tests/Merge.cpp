@@ -569,14 +569,6 @@ namespace
         const auto result = rewriteMetadata (file, applyChanges (laptop, rig, keys));
         ASSERT_TRUE (result.ok) << result.error;
     }
-
-    std::vector<std::vector<std::string>> packetsOfAll (const juce::File& file, int audioTracks)
-    {
-        std::vector<std::vector<std::string>> all;
-        for (int i = 0; i < audioTracks; ++i)
-            all.push_back (packetsOf (file, i, 1000));
-        return all;
-    }
 }
 
 // A label for a stem the file does not hold is data, not audio: it is kept, and nothing is added.

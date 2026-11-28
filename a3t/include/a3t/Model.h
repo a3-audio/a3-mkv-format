@@ -36,6 +36,7 @@ namespace a3t
         int beatsPerBar = 4;
         int gridVersion = 2;
         bool corrected = false;
+        std::optional<juce::String> method;   // v1.2: how the grid was found, one of gridMethods
         juce::var extra;   // e.g. "segments", reserved for a later minor version (spec 9)
     };
 
@@ -61,6 +62,21 @@ namespace a3t
         std::optional<Grid> grid;
         std::optional<Loudness> loudness;
         std::optional<AttachmentRef> waveform, sections;   // v1.1; a reader without them computes on load
+        juce::var extra;
+    };
+
+    // v1.2: how the stems were made. Read as stored, whatever the value; checkProvenance says whether it is one the
+    // format knows. Absent members stay absent on a round trip.
+    inline constexpr const char* stemSourceMethods[] = { "a3-stem-separator", "ni-stems", "loose-files", "unknown" };
+    inline constexpr const char* gridMethods[] = { "btrack", "manual", "unknown" };
+    inline constexpr const char* separatorMethod = "a3-stem-separator";
+
+    struct StemSource
+    {
+        juce::String method;                        // required: one of stemSourceMethods
+        std::optional<juce::String> modelSet;       // e.g. "space4"; meaningful for separatorMethod only
+        std::optional<juce::String> separatorVersion;   // e.g. a git describe
+        std::optional<juce::String> createdAt;      // ISO-8601 UTC, "2026-10-29T19:24:10Z"
         juce::var extra;
     };
 
@@ -122,6 +138,7 @@ namespace a3t
         int revision = 0;
         TrackInfo track;
         Analysis analysis;
+        std::optional<StemSource> stemSource;   // v1.2
         std::array<StemLabel, numStems> stems;
         std::vector<Cue> cues;
         std::vector<Loop> loops;
@@ -139,4 +156,13 @@ namespace a3t
     // loops by (in, slot), phrases by start, events as EventList sorts them. Stable.
     void canonicalOrder (A3tData&);
     bool operator== (const A3tData&, const A3tData&);   // field-wise; used by tests and the merge
+
+    bool isStemSourceMethod (const juce::String&);
+    bool isGridMethod (const juce::String&);
+    bool isUtcTimestamp (const juce::String&);   // YYYY-MM-DDTHH:MM:SS[.fraction]Z
+
+    // The v1.2 fields (stemSource, analysis.grid.method) against what the format allows: a value the format does not
+    // know, a missing method, a createdAt that is not a UTC timestamp, or a value of the wrong type (which the reader
+    // keeps among the unknown keys). An error naming the field, or empty. The writer and verifyTrack apply it.
+    juce::String checkProvenance (const A3tData&);
 }
