@@ -511,7 +511,9 @@ namespace a3t
         }
 
         // The structure of a JSON text, counted byte by byte outside strings (the characters that matter are ASCII,
-        // so UTF-8 needs no decoding): the first limit it breaks, or empty.
+        // so UTF-8 needs no decoding): the first limit it breaks, or empty. Every ':' directly inside an object counts
+        // as a key, the last string before it as its name, whatever stands between them: JUCE skips any character
+        // iswspace() accepts there (0x09 to 0x0D, and Unicode spaces in a UTF-8 locale), so no whitespace list is kept.
         juce::String jsonShapeProblem (const juce::String& text)
         {
             const auto* bytes = text.toRawUTF8();
@@ -519,7 +521,6 @@ namespace a3t
             std::vector<int> keysPerLevel;   // per open container: its key count, or -1 for an array
             std::unordered_set<std::string_view> distinctKeys;
             std::string_view lastString;
-            bool lastWasString = false;
             int separators = 0;
             for (size_t i = 0; i < size; ++i)
             {
@@ -530,13 +531,8 @@ namespace a3t
                     while (i < size && bytes[i] != c)
                         i += bytes[i] == '\\' ? 2 : 1;
                     lastString = std::string_view (bytes + start, std::min (i, size) - start);
-                    lastWasString = true;
                     continue;
                 }
-                if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
-                    continue;
-                const auto keyFollows = lastWasString;
-                lastWasString = false;
                 if (c == '[' || c == '{')
                 {
                     if ((int) keysPerLevel.size() >= maxJsonDepth)
@@ -549,7 +545,7 @@ namespace a3t
                 {
                     if (++separators > maxJsonSeparators)
                         return "it has more than " + juce::String (maxJsonSeparators) + " values";
-                    if (c != ':' || ! keyFollows || keysPerLevel.empty() || keysPerLevel.back() < 0)
+                    if (c != ':' || keysPerLevel.empty() || keysPerLevel.back() < 0)
                         continue;
                     if (++keysPerLevel.back() > maxJsonObjectKeys)
                         return "an object has more than " + juce::String (maxJsonObjectKeys) + " keys";

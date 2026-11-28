@@ -278,6 +278,21 @@ TEST (Limits, JsonOfAHostileShapeIsNotParsed)
         EXPECT_EQ (parse (json).status, Status::damaged);
         EXPECT_LT (secondsSince (start), 1.0);
     }
+    // JUCE skips any character iswspace() accepts between a key and its ':' (0x09 to 0x0D, and in a UTF-8 locale
+    // Unicode spaces such as U+2028); none of them may hide a key from the count. 131000 distinct keys behind \f once
+    // took 84 s to parse.
+    for (const std::string gap : { "\f", "\v", "\t\r\n ", "\xe2\x80\xa8", "\xe3\x80\x80" })
+    {
+        std::string hidden = R"({"version":1,"x":{)";
+        for (int i = 0; i < 131000; ++i)
+            hidden += std::string (i ? "," : "") + "\"k" + std::to_string (i) + "\"" + gap + ":0";
+        hidden += "}}";
+        const auto start = std::chrono::steady_clock::now();
+        const juce::String json (hidden);
+        EXPECT_FALSE (jsonLimitProblem (json).isEmpty());
+        EXPECT_EQ (parse (json).status, Status::damaged);
+        EXPECT_LT (secondsSince (start), 1.0);
+    }
     // Keys and separators inside strings are text, not structure.
     const auto inString = R"({"version":1,"track":{"comment":")" + std::string (2 * (size_t) maxJsonSeparators, ',') + R"("}})";
     EXPECT_TRUE (jsonLimitProblem (juce::String (inString)).isEmpty());
