@@ -324,7 +324,7 @@ namespace
     juce::String verify (const juce::File& file, juce::int64 frames, const A3tData& data,
                          const std::optional<juce::String>& copiedCodec)
     {
-        const auto format = av::openFormat (file);
+        const auto format = av::openFormat (file, nullptr, av::Input::a3mkv);
         if (format == nullptr)
             return "the written file cannot be opened";
         const AVStream* json = nullptr;
@@ -379,7 +379,7 @@ namespace
 juce::String checkAudioStreams (const juce::File& file)
 {
     juce::String refusal;
-    const auto format = av::openFormat (file, &refusal);
+    const auto format = av::openFormat (file, &refusal, av::Input::a3mkv);
     if (format == nullptr)
         return notReadable (file, refusal);
     const AVStream* json = nullptr;
@@ -390,7 +390,7 @@ juce::String checkAudioStreams (const juce::File& file)
 WriteResult verifyExisting (const juce::File& file)
 {
     juce::String refusal;
-    const auto format = av::openFormat (file, &refusal);
+    const auto format = av::openFormat (file, &refusal, av::Input::a3mkv);
     if (format == nullptr)
         return failure (notReadable (file, refusal));
     const AVStream* json = nullptr;

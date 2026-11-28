@@ -20,7 +20,8 @@ extern "C"
 
 namespace a3t::av
 {
-struct FormatCloser { void operator() (AVFormatContext* c) const { avformat_close_input (&c); } };
+// Also frees the budgeted reader openFormat gives the context (and closes its file).
+struct FormatCloser { void operator() (AVFormatContext* c) const; };
 struct CodecCloser  { void operator() (AVCodecContext* c) const  { avcodec_free_context (&c); } };
 struct PacketFree   { void operator() (AVPacket* p) const        { av_packet_free (&p); } };
 struct FrameFree    { void operator() (AVFrame* f) const         { av_frame_free (&f); } };
@@ -44,25 +45,16 @@ inline juce::String metadata (const AVDictionary* dictionary, const char* key)
     return entry != nullptr ? juce::String::fromUTF8 (entry->value) : juce::String();
 }
 
-// Opens a container and reads its stream info; empty on failure. A Matroska file with an attachment (or metadata)
-// above its cap is not handed to libav at all, which would read all of it into memory: empty, and `refusal` says why.
-inline Format openFormat (const juce::File& file, juce::String* refusal = nullptr)
-{
-    quietLogs();
-    if (const auto error = checkAttachmentSizes (file); error.isNotEmpty())
-    {
-        if (refusal != nullptr)
-            *refusal = error;
-        return {};
-    }
-    AVFormatContext* context = nullptr;
-    if (avformat_open_input (&context, file.getFullPathName().toRawUTF8(), nullptr, nullptr) < 0)
-        return {};
-    Format format (context);
-    if (avformat_find_stream_info (context, nullptr) < 0)
-        return {};
-    return format;
-}
+// How openFormat picks the demuxer: `a3mkv` takes the file as Matroska and nothing else (a reader of the format);
+// `byName` does so for a file named *.a3mkv and lets libav probe anything else (the writer's source audio).
+enum class Input { a3mkv, byName };
+
+// Opens a container and reads its stream info; empty on failure, and `refusal` says why when a limit refused it.
+// The file is opened once, read-only; the container scan (checkContainerSizes) and libav read that one descriptor.
+// libav reads through a counting reader that ends the open once it has read openBudgetBytes (Limits.h) before the
+// first audio, so whatever the scan missed, libav cannot load more than that; reads stop at the size the file had
+// when it was opened. After the open the budget is lifted for the audio.
+Format openFormat (const juce::File& file, juce::String* refusal = nullptr, Input input = Input::byName);
 
 // The stream index of the `track`-th audio stream (attachments and video do not count); -1 if none.
 inline int audioStreamIndex (const AVFormatContext& format, int track)

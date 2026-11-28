@@ -582,23 +582,32 @@ namespace a3t
         const juce::StringArray knownTopKeys {
             "version", "uuid", "revision", "track", "analysis", "stems", "cues", "loops", "phrases", "events" };
 
-        // A list longer than the reader keeps: what it had, for verify and a rewrite to refuse.
-        void noteOverflow (const juce::var& list, const char* where, int cap, juce::StringArray& overLimit)
+        // A list with more entries the reader would take than it keeps: how many, for verify and a rewrite to refuse.
+        // Entries the reader skips anyway (a cue without a time, ...) do not count, so the report agrees with the cap.
+        template <typename Takes>
+        void noteOverflow (const juce::var& list, const char* where, int cap, Takes takes, juce::StringArray& overLimit)
         {
-            if (const auto* arr = list.getArray(); arr != nullptr && arr->size() > cap)
-                overLimit.add (juce::String (where) + " has " + juce::String (arr->size()) + " entries; the cap is "
+            const auto* arr = list.getArray();
+            if (arr == nullptr || arr->size() <= cap)
+                return;
+            const auto taken = std::count_if (arr->begin(), arr->end(), takes);
+            if (taken > cap)
+                overLimit.add (juce::String (where) + " has " + juce::String ((juce::int64) taken) + " entries; the cap is "
                                + juce::String (cap));
         }
 
         juce::StringArray overflowsOf (const juce::var& v)
         {
+            const auto isTag = [] (const juce::var& e) {
+                return e.getDynamicObject() != nullptr && e["name"].isString() && e["value"].isString();
+            };
             juce::StringArray overLimit;
-            noteOverflow (v["track"]["tags"], "track.tags", maxSourceTags, overLimit);
-            noteOverflow (v["track"]["myTags"], "track.myTags", maxMyTags, overLimit);
-            noteOverflow (v["cues"], "cues", maxCues, overLimit);
-            noteOverflow (v["loops"], "loops", maxLoops, overLimit);
-            noteOverflow (v["phrases"], "phrases", maxPhrases, overLimit);
-            noteOverflow (v["events"], "events", maxEvents, overLimit);
+            noteOverflow (v["track"]["tags"], "track.tags", maxSourceTags, isTag, overLimit);
+            noteOverflow (v["track"]["myTags"], "track.myTags", maxMyTags, [] (const juce::var& e) { return e.isString(); }, overLimit);
+            noteOverflow (v["cues"], "cues", maxCues, [] (const juce::var& e) { return cueFromVar (e).has_value(); }, overLimit);
+            noteOverflow (v["loops"], "loops", maxLoops, [] (const juce::var& e) { return loopFromVar (e).has_value(); }, overLimit);
+            noteOverflow (v["phrases"], "phrases", maxPhrases, [] (const juce::var& e) { return phraseFromVar (e).has_value(); }, overLimit);
+            noteOverflow (v["events"], "events", maxEvents, [] (const juce::var& e) { return eventFromVar (e).has_value(); }, overLimit);
             return overLimit;
         }
 

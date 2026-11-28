@@ -46,7 +46,7 @@ namespace
     juce::String readAttachments (const juce::File& file, std::vector<Attachment>& attachments)
     {
         juce::String refusal;
-        const auto format = av::openFormat (file, &refusal);
+        const auto format = av::openFormat (file, &refusal, av::Input::a3mkv);
         if (format == nullptr)
             return "cannot open " + file.getFullPathName() + (refusal.isEmpty() ? juce::String() : " (" + refusal + ")");
         for (unsigned i = 0; i < format->nb_streams; ++i)

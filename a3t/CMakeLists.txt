@@ -24,7 +24,7 @@ else()
 endif()
 
 # The reader: what a player needs to list, open and decode a file (and apply its sidecar).
-add_library(a3t-read STATIC src/Model.cpp src/Events.cpp src/Json.cpp src/Sidecar.cpp src/Derived.cpp src/Audio.cpp src/Reader.cpp src/Attachments.cpp src/Limits.cpp src/MkvScan.cpp)
+add_library(a3t-read STATIC src/Model.cpp src/Events.cpp src/Json.cpp src/Sidecar.cpp src/Derived.cpp src/Audio.cpp src/Reader.cpp src/Attachments.cpp src/Limits.cpp src/MkvScan.cpp src/AvFormat.cpp)
 target_include_directories(a3t-read PUBLIC include)
 target_link_libraries(a3t-read PUBLIC ${A3T_JUCE} PkgConfig::LIBAV_READ)
 

@@ -10,8 +10,10 @@
 #include <vector>
 
 // What a reader spends on a file at most, checked before it spends it (README, "Limits when reading"). libav reads
-// every attachment into memory while it opens a Matroska file, so the sizes are checked in the container itself
-// first: a file with an attachment above its cap is not handed to libav at all. The list caps are in Model.h.
+// every attachment into memory while it opens a Matroska file and keeps about five times the file's metadata for as
+// long as the file is open (measured: a 15 MiB attachment took `a3t info` from 37 to 113 MB). So the sizes are
+// checked in the container first, and libav itself may read no more than openBudgetBytes while it opens the file.
+// The caps keep one open under about 140 MB. The list caps are in Model.h.
 namespace a3t
 {
     constexpr juce::int64 mebibyte = 1024 * 1024;
@@ -21,25 +23,33 @@ namespace a3t
     constexpr juce::int64 maxJsonBytes = 8 * mebibyte;
 
     // waveform.bin: the suggested 150 columns per second for the original and four stems over two hours is
-    // 16 + 5 x 150 x 7200 x 2 = 10800016 bytes; 16 MiB is the cap. More tracks or columns fit for proportionally
-    // shorter tracks (17 tracks at 150 columns per second: 54 minutes; 5 tracks at 1000: 27 minutes).
+    // 16 + 5 x 150 x 7200 x 2 = 10800016 bytes; 12 MiB is the cap, which five tracks reach after 2 h 19 min. More
+    // tracks or columns fit for proportionally shorter tracks (17 tracks at 150 columns per second: 41 minutes).
     constexpr int longestTrackSeconds = 2 * 60 * 60;
     constexpr int waveformBudgetColumnsPerSecond = 150;
-    constexpr juce::int64 maxWaveformBytes = 16 * mebibyte;
+    constexpr juce::int64 maxWaveformBytes = 12 * mebibyte;
     static_assert (maxWaveformBytes >= 16 + (juce::int64) (1 + numStems) * waveformBudgetColumnsPerSecond * longestTrackSeconds * 2);
 
-    // sections.bin: the format's own maximum, 32 + 180000 frames x 32 bytes.
+    // sections.bin: the format's own maximum, 32 + 180000 frames x 32 bytes (two hours at 180 BPM is 21600 frames,
+    // 691232 bytes).
     constexpr juce::int64 maxSectionsBytes = 32 + (juce::int64) maxSectionFrames * 32;
 
-    // The cover and any attachment a3t does not know.
-    constexpr juce::int64 maxOtherAttachmentBytes = 16 * mebibyte;
+    // The cover and any attachment a3t does not know (a cover is rarely above 1 MB).
+    constexpr juce::int64 maxOtherAttachmentBytes = 4 * mebibyte;
 
     // Everything libav reads into memory at open, summed: every top-level element of the file but the clusters
-    // (the audio) and Void padding, so the attachments, tags, chapters, track headers and cues together. libav holds
-    // about 3.5 times this for as long as the file is open, once per open (StemDeck opens a file once per stem).
-    // a3t.json, waveform.bin and sections.bin at their caps come to 29.5 MiB.
-    constexpr juce::int64 maxContainerMetadataBytes = 32 * mebibyte;
-    static_assert (maxContainerMetadataBytes >= maxJsonBytes + maxWaveformBytes + maxSectionsBytes);
+    // (the audio) and Void padding, so the attachments, tags, chapters, track headers and cues together. It covers a
+    // waveform at its cap, a two-hour sections.bin, the largest legitimate a3t.json and a cover at its cap (18.7 MiB).
+    constexpr juce::int64 maxContainerMetadataBytes = 20 * mebibyte;
+    static_assert (maxContainerMetadataBytes >= maxWaveformBytes + 691232 + 2035730 + maxOtherAttachmentBytes);
+
+    // What libav may read while it opens a file (avformat_open_input and avformat_find_stream_info), counted on the
+    // descriptor it reads: the metadata cap, what find_stream_info may read of the audio (its probesize; a file
+    // the writer made needs 1.7 MB in all), and two read buffers of slack. Past it the open fails, whatever the
+    // scan said. The audio after the open is not counted.
+    constexpr juce::int64 openProbeBytes = 1 * mebibyte;
+    constexpr juce::int64 openBudgetBytes = maxContainerMetadataBytes + openProbeBytes + 2 * 64 * 1024;
+    constexpr int maxOpenStreams = 64;                // 17 audio tracks and maxScanAttachments, with room
 
     // a3t.json's structure, counted before JUCE parses it (it costs memory per value and, for a key it has not
     // seen, an insert into its global string pool, quadratic in the number of distinct keys). The largest
@@ -52,20 +62,29 @@ namespace a3t
     // The cap for an attachment of that file name.
     juce::int64 attachmentCap (const juce::String& filename);
 
-    // What a container scan found: each attachment's declared size, in file order, and the metadata total.
+    // The container scan's own work: libav keeps at most 64 top-level elements; nothing a3t writes comes near the
+    // other counts (a two-hour file has about 1500 clusters and fewer than ten attachments).
+    constexpr int maxScanLevel1 = 64;           // loaded top-level elements (SeekHead, Info, Tracks, Cues, ...)
+    constexpr int maxScanElements = 262144;     // element headers read in all
+    constexpr int maxScanAttachments = 32;
+    constexpr int maxScanNameBytes = 1024;      // a longer attachment name is held to the cap for any other attachment
+
+    // What a container scan found: each attachment's declared size, in file order, the metadata total, and why the
+    // scan does not vouch for the structure (empty if it does).
     struct ContainerSizes
     {
         std::vector<std::pair<juce::String, juce::int64>> attachments;
         juce::int64 metadataBytes = 0;
+        juce::String structureProblem;
     };
 
-    // An error naming the first attachment above its cap (its name, size and cap) or the total above its cap; empty
-    // when everything fits.
+    // An error naming the structure problem, the first attachment above its cap (its name, size and cap) or the total
+    // above its cap; empty when everything fits.
     juce::String checkContainerSizes (const ContainerSizes&);
 
     // The file's Matroska structure read from disk without its payloads, then checkContainerSizes. Empty for a
-    // file that fits and for one that is not Matroska. Never throws. Every reader of the library applies it before
-    // it hands a file to libav.
+    // file that fits and for one that is not Matroska. Never throws. Every libav open of the library applies it (on
+    // the same file descriptor libav then reads), and bounds what libav may read as well (openBudgetBytes).
     juce::String checkAttachmentSizes (const juce::File&);
 
     // Why `json` is not handed to the parser (above maxJsonBytes, nested deeper than maxJsonDepth, or beyond one

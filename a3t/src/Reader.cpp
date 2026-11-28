@@ -40,26 +40,17 @@ namespace a3t
             return frames > 0 && std::llabs (frames - declared) <= rate / 100 + 2;
         }
 
-        juce::int64 exactLength (const juce::File& file, const AVStream& stream, const AVFormatContext& format,
-                                 const A3tData* data)
-        {
-            const auto rate = stream.codecpar->sample_rate;
-            if (data != nullptr)
-            {
-                const auto fromJson = lengthFramesAt (data->track.audio, rate);
-                if (agreesWithContainer (fromJson, declaredLength (format, stream), rate))
-                    return fromJson;
-            }
-            return countFrames (file, 0).value_or (declaredLength (format, stream));
-        }
-
-        TrackLayout layoutOf (const juce::File& file, const AVFormatContext& format, const A3tData* data)
+        // The layout as far as the open container tells it; lengthFrames is a3t.json's number if the container
+        // agrees with it, else 0 (openTrack counts the frames then).
+        TrackLayout declaredLayout (const AVFormatContext& format, const A3tData* data, juce::int64& declared)
         {
             TrackLayout layout;
             layout.audioTracks = countAudioTracks (format);
             const auto& stream = *format.streams[audioStreamIndex (format, 0)];
             layout.sampleRate = stream.codecpar->sample_rate;
-            layout.lengthFrames = exactLength (file, stream, format, data);
+            declared = declaredLength (format, stream);
+            const auto fromJson = data != nullptr ? lengthFramesAt (data->track.audio, layout.sampleRate) : 0;
+            layout.lengthFrames = agreesWithContainer (fromJson, declared, layout.sampleRate) ? fromJson : 0;
             return layout;
         }
     }
@@ -71,7 +62,7 @@ namespace a3t
         {
             if (! file.existsAsFile())
                 return result;
-            const auto format = av::openFormat (file, &result.error);
+            auto format = av::openFormat (file, &result.error, av::Input::a3mkv);
             if (format == nullptr || ! isMatroska (*format) || audioStreamIndex (*format, 0) < 0)
                 return result;
 
@@ -83,7 +74,12 @@ namespace a3t
                 result.data = std::move (loaded.data);
                 result.overLimit = loaded.overLimit;
             }
-            result.layout = layoutOf (file, *format, usable ? &result.data : nullptr);
+            juce::int64 declared = 0;
+            result.layout = declaredLayout (*format, usable ? &result.data : nullptr, declared);
+            // Closed before a count opens the file again: libav holds the attachments once per open.
+            format.reset();
+            if (result.layout.lengthFrames == 0)
+                result.layout.lengthFrames = countFrames (file, 0).value_or (declared);
         }
         catch (...)
         {

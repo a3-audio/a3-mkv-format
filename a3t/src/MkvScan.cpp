@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "MkvScan.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <deque>
 #include <limits>
-#include <set>
 
 namespace a3t
 {
@@ -21,12 +25,11 @@ namespace
     constexpr juce::uint32 idVoid = 0xEC, idCrc = 0xBF;
     constexpr std::array<juce::uint32, 7> clusterChildren { 0xE7, 0xA3, 0xA0, 0xA7, 0xAB, 0x5854, 0xAF };
 
-    // The top-level elements libav reads into memory, and the ones its resynchronisation looks for.
+    // The top-level elements libav reads into memory.
     constexpr std::array<juce::uint32, 7> loadedLevel1 { idSeekHead, idInfo, idTracks, idCues, idAttachments, idChapters, idTags };
-    constexpr std::array<juce::uint32, 8> level1 { idSeekHead, idInfo, idTracks, idCluster, idCues, idAttachments, idChapters, idTags };
 
-    constexpr size_t maxFileNameBytes = 1024;   // longer is not a name a3t knows, so the cap for others applies anyway
-    constexpr int maxSeekEntries = 4096;        // libav keeps at most 1000 top-level elements
+    constexpr size_t maxHeaderBytes = 12;
+    constexpr int maxSeekEntries = 256;
 
     template <size_t N>
     bool isOneOf (juce::uint32 id, const std::array<juce::uint32, N>& ids)
@@ -39,47 +42,92 @@ namespace
         return a > std::numeric_limits<juce::int64>::max() - b ? std::numeric_limits<juce::int64>::max() : a + b;
     }
 
+    juce::String at (juce::int64 pos) { return "0x" + juce::String::toHexString (pos); }
+
     struct Header
     {
         juce::uint32 id = 0;
-        juce::int64 dataStart = 0, size = 0;
+        juce::int64 start = 0, dataStart = 0, size = 0;
         bool unknownSize = false;
 
         juce::int64 end() const { return saturatingAdd (dataStart, size); }
     };
 
+    // pread through one window, so a run of small elements costs one read per window, not one per header.
+    class Window
+    {
+    public:
+        Window (int fdToUse, juce::int64 sizeOfFile) : fd (fdToUse), fileSize (sizeOfFile) {}
+
+        // Up to `count` bytes at `pos` (fewer at the end of the file).
+        size_t read (juce::int64 pos, void* out, size_t count)
+        {
+            if (pos < 0 || pos >= fileSize || count > buffer.size())
+                return 0;
+            if (pos < start || pos + (juce::int64) count > start + (juce::int64) filled)
+                fill (pos);
+            const auto available = (size_t) std::max<juce::int64> (0, start + (juce::int64) filled - pos);
+            const auto n = std::min (count, available);
+            std::memcpy (out, buffer.data() + (pos - start), n);
+            return n;
+        }
+
+    private:
+        void fill (juce::int64 pos)
+        {
+            start = pos;
+            filled = 0;
+            while (filled < buffer.size())
+            {
+                const auto got = ::pread (fd, buffer.data() + filled, buffer.size() - filled, pos + (juce::int64) filled);
+                if (got <= 0)
+                    break;
+                filled += (size_t) got;
+            }
+        }
+
+        int fd;
+        juce::int64 fileSize;
+        std::array<unsigned char, 16384> buffer {};
+        juce::int64 start = 0;
+        size_t filled = 0;
+    };
+
     class Scanner
     {
     public:
-        explicit Scanner (const juce::File& file) : in (file), length (in.openedOk() ? in.getTotalLength() : 0) {}
+        Scanner (int fd, juce::int64 size) : window (fd, size), length (size) {}
 
         std::optional<ContainerSizes> run()
         {
             const auto first = header (0);
-            if (! in.openedOk() || ! first || first->id != idEbml || first->unknownSize)
+            if (! first || first->id != idEbml || first->unknownSize)
                 return std::nullopt;
-            for (auto pos = first->end(); pos < length;)
-            {
-                const auto h = header (pos);
-                if (! h)
-                    break;
-                if (h->id == idSegment)
-                    walkSegment (h->dataStart, h->unknownSize ? length : h->end());
-                if (h->unknownSize)
-                    break;
-                pos = h->end();
-            }
+            auto pos = first->end();
+            const auto segment = header (pos);
+            if (! segment || segment->id != idSegment)
+                return fail ("no segment after the EBML header");
+            walkSegment (segment->dataStart, segment->unknownSize ? length : segment->end());
+            if (sizes.structureProblem.isEmpty() && ! segment->unknownSize && segment->end() < length)
+                fail ("data after the segment, at " + at (segment->end()));
             return sizes;
         }
 
     private:
+        std::optional<ContainerSizes> fail (const juce::String& problem)
+        {
+            if (sizes.structureProblem.isEmpty())
+                sizes.structureProblem = problem;
+            return sizes;
+        }
+
+        bool failed() const { return sizes.structureProblem.isNotEmpty(); }
+
         // One element header at `pos`: an ID of 1 to 4 bytes, a size of 1 to 8; nothing if it is not one.
         std::optional<Header> header (juce::int64 pos)
         {
-            unsigned char b[12] {};
-            if (pos < 0 || pos >= length || ! in.setPosition (pos))
-                return std::nullopt;
-            const auto got = in.read (b, (int) sizeof (b));
+            unsigned char b[maxHeaderBytes] {};
+            const auto got = (int) window.read (pos, b, sizeof (b));
             const auto idLength = vintLength (b[0], 4);
             if (got < 2 || idLength == 0 || idLength >= got)
                 return std::nullopt;
@@ -87,6 +135,7 @@ namespace
             if (sizeLength == 0 || idLength + sizeLength > got)
                 return std::nullopt;
             Header h;
+            h.start = pos;
             for (int i = 0; i < idLength; ++i)
                 h.id = (h.id << 8) | b[i];
             juce::uint64 size = b[idLength] & (0xffu >> sizeLength);
@@ -102,32 +151,47 @@ namespace
             return h;
         }
 
-        // The length of a variable-length integer from its first byte (leading zeros + 1); 0 if above `max`.
         static int vintLength (unsigned char first, int max)
         {
-            for (int length = 1; length <= max; ++length)
-                if ((first & (0x80u >> (length - 1))) != 0)
-                    return length;
+            for (int n = 1; n <= max; ++n)
+                if ((first & (0x80u >> (n - 1))) != 0)
+                    return n;
             return 0;
+        }
+
+        // The header at `pos` inside [.., end): a cut-off file ends the walk quietly, anything else unreadable fails.
+        std::optional<Header> headerWithin (juce::int64 pos, juce::int64 end)
+        {
+            if (++elements > maxScanElements)
+            {
+                fail ("more than " + juce::String (maxScanElements) + " elements");
+                return std::nullopt;
+            }
+            const auto h = header (pos);
+            if (! h && pos + (juce::int64) maxHeaderBytes <= std::min (end, length))
+                fail ("an unreadable element header at " + at (pos));
+            return h;
         }
 
         void walkSegment (juce::int64 start, juce::int64 end)
         {
             segmentStart = start;
-            for (auto pos = start; pos >= 0 && pos < end && pos < length;)
+            for (auto pos = start; ! failed() && pos < std::min (end, length);)
             {
-                const auto h = header (pos);
-                if (! h || (h->unknownSize && h->id != idCluster))
-                {
-                    pos = resync (pos + 1, end);   // libav allows an unknown size for a cluster only
-                    continue;
-                }
+                const auto h = headerWithin (pos, end);
+                if (! h)
+                    return;
+                if (h->unknownSize && h->id != idCluster)
+                    return (void) fail ("an element of unknown size at " + at (pos));
+                if (! h->unknownSize && h->end() > end && end < length)
+                    return (void) fail ("the element at " + at (pos) + " overruns the segment");
                 if (h->id == idCluster)
                 {
                     pos = h->unknownSize ? walkUnknownCluster (h->dataStart, end) : h->end();
                     continue;
                 }
-                visit (pos, *h);
+                if (isOneOf (h->id, loadedLevel1))
+                    visit (*h);
                 pos = h->end();
             }
             followSeeks();
@@ -136,150 +200,150 @@ namespace
         // Children of a cluster whose size was not written, until an element that is no cluster child begins.
         juce::int64 walkUnknownCluster (juce::int64 pos, juce::int64 end)
         {
-            while (pos < end && pos < length)
+            while (! failed() && pos < std::min (end, length))
             {
-                const auto h = header (pos);
+                const auto h = headerWithin (pos, end);
                 if (! h)
-                    return resync (pos + 1, end);
+                    return length;
                 const auto child = isOneOf (h->id, clusterChildren) || h->id == idVoid || h->id == idCrc;
-                if (! child || h->unknownSize)
+                if (! child)
                     return pos;
+                if (h->unknownSize)
+                    return (fail ("a cluster child of unknown size at " + at (pos)), length);
                 pos = h->end();
             }
             return pos;
         }
 
-        // The next top-level ID at or after `from`, as libav's resynchronisation finds it; -1 if there is none.
-        juce::int64 resync (juce::int64 from, juce::int64 end)
+        // A top-level element libav loads: counted once, wherever it was reached from; its children may not overrun it.
+        void visit (const Header& h)
         {
-            constexpr int chunk = 1 << 16;
-            std::vector<unsigned char> buffer ((size_t) chunk + 3);
-            end = std::min (end, length);
-            for (auto pos = from; pos + 4 <= end; pos += chunk)
-            {
-                if (! in.setPosition (pos))
-                    return -1;
-                const auto got = in.read (buffer.data(), (int) buffer.size());
-                for (int i = 0; i + 4 <= got && pos + i + 4 <= end; ++i)
-                {
-                    const auto id = (juce::uint32) buffer[(size_t) i] << 24 | (juce::uint32) buffer[(size_t) i + 1] << 16
-                                    | (juce::uint32) buffer[(size_t) i + 2] << 8 | buffer[(size_t) i + 3];
-                    if (isOneOf (id, level1))
-                        return pos + i;
-                }
-            }
-            return -1;
-        }
-
-        // A top-level element libav loads: counted once, wherever it was reached from.
-        void visit (juce::int64 pos, const Header& h)
-        {
-            if (! isOneOf (h.id, loadedLevel1) || ! visited.insert (pos).second)
+            if (std::find (visited.begin(), visited.end(), h.start) != visited.end())
                 return;
+            if ((int) visited.size() >= maxScanLevel1)
+                return (void) fail ("more than " + juce::String (maxScanLevel1) + " top-level elements");
+            visited.push_back (h.start);
             sizes.metadataBytes = saturatingAdd (sizes.metadataBytes, h.size);
-            if (h.id == idAttachments)
-                walkAttachments (h.dataStart, h.end());
-            if (h.id == idSeekHead)
-                collectSeeks (h.dataStart, h.end());
+            forEachChild (h, [this, &h] (const Header& child) {
+                if (h.id == idAttachments && child.id == idAttachedFile)
+                    readAttachedFile (child);
+                if (h.id == idSeekHead && child.id == idSeek)
+                    readSeek (child);
+            });
         }
 
         template <typename Visit>
-        void forEachChild (juce::int64 start, juce::int64 end, Visit visitChild)
+        void forEachChild (const Header& parent, Visit visitChild)
         {
-            for (auto pos = start; pos < end && pos < length;)
+            for (auto pos = parent.dataStart; ! failed() && pos < std::min (parent.end(), length);)
             {
-                const auto h = header (pos);
-                if (! h || h->unknownSize)
-                    return;   // libav stops reading the element there
+                const auto h = headerWithin (pos, parent.end());
+                if (! h)
+                    return;
+                if (h->unknownSize)
+                    return (void) fail ("an element of unknown size at " + at (pos));
+                if (h->end() > parent.end())
+                    return (void) fail ("the element at " + at (pos) + " overruns its parent at " + at (parent.start));
                 visitChild (*h);
                 pos = h->end();
             }
         }
 
-        void walkAttachments (juce::int64 start, juce::int64 end)
+        void readAttachedFile (const Header& file)
         {
-            forEachChild (start, end, [this] (const Header& file) {
-                if (file.id != idAttachedFile)
+            if ((int) sizes.attachments.size() >= maxScanAttachments)
+                return (void) fail ("more than " + juce::String (maxScanAttachments) + " attachments");
+            juce::String name;
+            std::optional<juce::int64> dataSize;
+            forEachChild (file, [&] (const Header& field) {
+                if (field.id == idFileName)
+                    name = nameAt (field);
+                if (field.id == idFileData)
+                    dataSize = field.size;
+            });
+            if (dataSize)
+                sizes.attachments.emplace_back (name, *dataSize);
+        }
+
+        // As libav stores it: up to the first NUL. A name longer than maxScanNameBytes is none a3t knows; it is
+        // given a name no known attachment has, so it is held to the cap for any other attachment.
+        juce::String nameAt (const Header& field)
+        {
+            if (field.size > maxScanNameBytes)
+                return "(a name of " + juce::String (field.size) + " bytes)";
+            char text[maxScanNameBytes] {};
+            const auto got = window.read (field.dataStart, text, (size_t) field.size);
+            return juce::String::fromUTF8 (text, (int) strnlen (text, got));
+        }
+
+        void readSeek (const Header& seek)
+        {
+            if (++seekEntries > maxSeekEntries)
+                return (void) fail ("more than " + juce::String (maxSeekEntries) + " seek entries");
+            forEachChild (seek, [this] (const Header& field) {
+                if (field.id != idSeekPosition || field.size < 1 || field.size > 8)
                     return;
-                juce::String name;
-                std::optional<juce::int64> dataSize;
-                forEachChild (file.dataStart, file.end(), [&] (const Header& field) {
-                    if (field.id == idFileName)
-                        name = readText (field.dataStart, (size_t) std::min<juce::int64> (field.size, (juce::int64) maxFileNameBytes));
-                    if (field.id == idFileData)
-                        dataSize = field.size;
-                });
-                if (dataSize)
-                    sizes.attachments.emplace_back (name, *dataSize);
+                unsigned char b[8] {};
+                if (window.read (field.dataStart, b, (size_t) field.size) != (size_t) field.size)
+                    return;
+                juce::uint64 value = 0;
+                for (int i = 0; i < (int) field.size; ++i)
+                    value = (value << 8) | b[i];
+                if (value < (juce::uint64) length)
+                    seeks.push_back (segmentStart + (juce::int64) value);
             });
         }
 
-        juce::String readText (juce::int64 pos, size_t bytes)
-        {
-            std::vector<char> text (bytes);
-            if (! in.setPosition (pos) || in.read (text.data(), (int) bytes) != (int) bytes)
-                return {};
-            return juce::String::fromUTF8 (text.data(), (int) bytes);
-        }
-
-        juce::uint64 readUnsigned (juce::int64 pos, juce::int64 bytes)
-        {
-            unsigned char b[8] {};
-            if (bytes < 1 || bytes > 8 || ! in.setPosition (pos) || in.read (b, (int) bytes) != (int) bytes)
-                return std::numeric_limits<juce::uint64>::max();
-            juce::uint64 value = 0;
-            for (int i = 0; i < (int) bytes; ++i)
-                value = (value << 8) | b[i];
-            return value;
-        }
-
-        void collectSeeks (juce::int64 start, juce::int64 end)
-        {
-            forEachChild (start, end, [this] (const Header& seek) {
-                if (seek.id != idSeek || seekEntries >= maxSeekEntries)
-                    return;
-                ++seekEntries;
-                std::optional<juce::uint64> position;
-                forEachChild (seek.dataStart, seek.end(), [&] (const Header& field) {
-                    if (field.id == idSeekPosition)
-                        position = readUnsigned (field.dataStart, field.size);
-                });
-                if (position && *position < (juce::uint64) std::numeric_limits<juce::int64>::max() / 2)
-                    seeks.push_back (segmentStart + (juce::int64) *position);
-            });
-        }
-
-        // libav parses whatever top-level element a seek entry points to (the entry's own ID is not checked); a
-        // SeekHead reached that way adds its entries.
+        // libav parses whatever top-level element a seek entry points to, so the scan visits it too.
         void followSeeks()
         {
-            while (! seeks.empty())
+            while (! failed() && ! seeks.empty())
             {
                 const auto pos = seeks.front();
                 seeks.pop_front();
-                if (const auto h = header (pos); h && ! h->unknownSize)
-                    visit (pos, *h);
+                if (pos >= length)
+                    continue;
+                const auto h = headerWithin (pos, length);
+                if (! h)
+                    continue;
+                if (h->unknownSize)
+                    return (void) fail ("a seek entry points to an element of unknown size at " + at (pos));
+                if (isOneOf (h->id, loadedLevel1))
+                    visit (*h);
             }
         }
 
-        juce::FileInputStream in;
+        Window window;
         juce::int64 length = 0, segmentStart = 0;
-        int seekEntries = 0;
+        int elements = 0, seekEntries = 0;
         ContainerSizes sizes;
-        std::set<juce::int64> visited;
-        std::deque<juce::int64> seeks;
+        std::vector<juce::int64> visited;   // at most maxScanLevel1
+        std::deque<juce::int64> seeks;      // at most maxSeekEntries
     };
+}
+
+std::optional<ContainerSizes> scanContainer (int fd, juce::int64 fileSize)
+{
+    try
+    {
+        return Scanner (fd, fileSize).run();
+    }
+    catch (...)
+    {
+        ContainerSizes failed;
+        failed.structureProblem = "the container could not be scanned";
+        return failed;
+    }
 }
 
 std::optional<ContainerSizes> scanContainer (const juce::File& file)
 {
-    try
-    {
-        return Scanner (file).run();
-    }
-    catch (...)
-    {
+    const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
         return std::nullopt;
-    }
+    struct stat info {};
+    auto result = ::fstat (fd, &info) == 0 ? scanContainer (fd, (juce::int64) info.st_size) : std::nullopt;
+    ::close (fd);
+    return result;
 }
 }

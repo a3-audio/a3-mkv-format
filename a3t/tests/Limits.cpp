@@ -185,7 +185,9 @@ TEST (Limits, TheCapsCoverWhatTheFormatAllows)
     EXPECT_EQ (maxJsonBytes, 8 * 1024 * 1024);
     EXPECT_GE (maxWaveformBytes, 16 + (juce::int64) (1 + numStems) * waveformBudgetColumnsPerSecond * longestTrackSeconds * 2);
     EXPECT_EQ (maxSectionsBytes, 32 + (juce::int64) maxSectionFrames * 32);
-    EXPECT_GE (maxContainerMetadataBytes, maxJsonBytes + maxWaveformBytes + maxSectionsBytes);
+    // A waveform at its cap, two hours of sections at 180 BPM, the largest legitimate a3t.json and a cover at its cap.
+    EXPECT_GE (maxContainerMetadataBytes, maxWaveformBytes + (32 + 21600 * 32) + 2035730 + maxOtherAttachmentBytes);
+    EXPECT_EQ (openBudgetBytes, maxContainerMetadataBytes + openProbeBytes + 2 * 64 * 1024);
     EXPECT_EQ (attachmentCap ("a3t.json"), maxJsonBytes);
     EXPECT_EQ (attachmentCap (waveformAttachment), maxWaveformBytes);
     EXPECT_EQ (attachmentCap (sectionsAttachment), maxSectionsBytes);
@@ -365,6 +367,20 @@ TEST (Limits, EveryListIsCappedAtReadTimeAndTheOverflowReported)
     }
 }
 
+// Entries the reader skips do not count against the cap: 1025 cues of which two have no time keep 1023, and that is
+// not over the limit.
+TEST (Limits, SkippedEntriesDoNotCountAsOverflow)
+{
+    std::string cues = std::string (R"({"version":1,"uuid":")") + uuid + R"(","cues":[)";
+    for (int i = 0; i < maxCues + 1; ++i)
+        cues += std::string (i ? "," : "") + (i < 2 ? R"({"kind":"memory"})" : R"({"kind":"memory","time":1})");
+    cues += "]}";
+    const auto r = parse (juce::String (cues));
+    ASSERT_EQ (r.status, Status::ok);
+    EXPECT_EQ (r.data.cues.size(), (size_t) maxCues - 1);
+    EXPECT_TRUE (r.overLimit.isEmpty()) << r.overLimit.joinIntoString ("; ");
+}
+
 // 50000 tags fit the byte cap and the structure counts; the reader takes 256 of them, at once. Twice as many break
 // the separator count and are not parsed at all.
 TEST (Limits, AHugeTagListWithinTheByteCapIsCutQuickly)
@@ -468,6 +484,20 @@ TEST (Limits, AWaveformAtNinetyPercentOfTheCapReads)
     ASSERT_TRUE (waveform.has_value());
     EXPECT_EQ ((size_t) waveform->columns(), (blob.getSize() - 16) / 2);
     EXPECT_EQ (openTrack (file).status, Status::ok);
+}
+
+// One open of a file whose metadata is at the caps stays under about 150 MB, the figure the caps are chosen for.
+TEST (Limits, AFileAtTheCapsOpensWithinItsMemoryBudget)
+{
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "full.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000000)), false },
+                                                            { waveformAttachment, waveformOfSize (maxWaveformBytes), false },
+                                                            { sectionsAttachment, encodeSectionFeatures (testFeatures (21600, 0.0, 0.01)), false },
+                                                            { "cover.jpg", zeros (maxOtherAttachmentBytes), false } });
+    const auto m = runMeasured (t, { "info", file.getFullPathName() });
+    ASSERT_EQ (m.exitCode, 0) << m.err;
+    EXPECT_GT (m.peakKb, 0);
+    EXPECT_LT (m.peakKb, 150 * 1024) << "a3t info peaked at " << m.peakKb << " KB";
 }
 
 TEST (Limits, SectionsAtTheFormatsMaximumReadAndOneByteMoreIsRefused)
@@ -682,15 +712,75 @@ TEST (Limits, TheScanWalksAClusterOfUnknownSize)
     EXPECT_EQ (sizeOf (*sizes, "waveform.bin"), 777);
 }
 
-// libav resynchronises on the next top-level ID after damage; so does the scan.
-TEST (Limits, TheScanResynchronisesAfterGarbage)
+// After damage libav resynchronises on the next top-level ID, wherever it lies; the scan does not guess where that
+// is, it refuses the file.
+TEST (Limits, TheScanFailsClosedOnDamage)
 {
     TempDir t;
-    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + std::string ("\xff\xff\x00\x00garbage", 11)
+    const auto garbage = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + std::string ("\xff\xff\x00\x00garbage", 11)
                          + attachments (attachedFile ("a3t.json", 4242));
-    const auto sizes = scanContainer (written (t, ebmlHeader() + segment));
+    auto sizes = scanContainer (written (t, ebmlHeader() + garbage));
     ASSERT_TRUE (sizes.has_value());
-    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), 4242);
+    EXPECT_FALSE (checkContainerSizes (*sizes).isEmpty());
+
+    // A Tags child that overruns Tags, the start of the reviewer's resync bypass.
+    const auto overrun = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + header ({ 0x12, 0x54, 0xc3, 0x67 }, 20)
+                         + header ({ 0x73, 0x73 }, 1000) + std::string (10, '\0');
+    sizes = scanContainer (written (t, ebmlHeader() + overrun));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("overruns")) << sizes->structureProblem;
+
+    // Anything after a segment of known size.
+    const auto after = element ({ 0x18, 0x53, 0x80, 0x67 }, "") + attachments (attachedFile ("a3t.json", 10));
+    sizes = scanContainer (written (t, ebmlHeader() + after));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("after the segment")) << sizes->structureProblem;
+
+    // A file cut short inside its last element is not damage.
+    const auto cut = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + header ({ 0x1f, 0x43, 0xb6, 0x75 }, 100000) + "abc";
+    sizes = scanContainer (written (t, ebmlHeader() + cut));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (checkContainerSizes (*sizes).isEmpty()) << checkContainerSizes (*sizes);
+}
+
+// The scan's own work is bounded: each of these is refused at once (the reviewer's dos.py shapes, about 10 MB each).
+TEST (Limits, TheScanRefusesScannerLoadQuickly)
+{
+    TempDir t;
+    const auto ebml = ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 });
+    for (const auto* unit : { "\x15\x49\xa9\x66\x80", "\x15\x49\xa9\x66\x00", "\x1f\x43\xb6\x75\x80", "\x11\x4d\x9b\x74\x80" })
+    {
+        std::string bytes = ebml;
+        const std::string one (unit, 5);
+        bytes.reserve (bytes.size() + 2000000 * one.size());
+        for (int i = 0; i < 2000000; ++i)
+            bytes += one;
+        const auto file = written (t, bytes);
+        const auto start = std::chrono::steady_clock::now();
+        const auto sizes = scanContainer (file);
+        EXPECT_LT (secondsSince (start), 0.5);
+        ASSERT_TRUE (sizes.has_value());
+        EXPECT_FALSE (sizes->structureProblem.isEmpty());
+        file.deleteFile();
+    }
+}
+
+// Names as libav stores them: up to the first NUL; a name too long to be one a3t knows takes the cap for others.
+TEST (Limits, AnAttachmentNameIsReadAsLibavReadsIt)
+{
+    TempDir t;
+    auto sizes = scanContainer (written (t, ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 })
+                                                + attachments (attachedFile (std::string ("a3t.json\0junk", 13), 5))));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), 5);
+
+    const auto longName = "a3t.json" + std::string ((size_t) maxScanNameBytes, ' ');
+    sizes = scanContainer (written (t, ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 })
+                                           + attachments (attachedFile (longName, (size_t) maxOtherAttachmentBytes + 1))));
+    ASSERT_TRUE (sizes.has_value());
+    ASSERT_EQ (sizes->attachments.size(), 1u);
+    EXPECT_EQ (attachmentCap (sizes->attachments[0].first), maxOtherAttachmentBytes);
+    EXPECT_FALSE (checkContainerSizes (*sizes).isEmpty());
 }
 
 // The size counts as declared, whether or not the file holds that many bytes: libav allocates what is declared.
@@ -706,4 +796,159 @@ TEST (Limits, TheScanTakesTheDeclaredSize)
     ASSERT_TRUE (sizes.has_value());
     EXPECT_EQ (sizeOf (*sizes, "a3t.json"), (juce::int64) gib);
     EXPECT_FALSE (checkContainerSizes (*sizes).isEmpty());
+}
+
+// ---- the open itself: what libav may read, whatever the scan says ----
+
+namespace
+{
+    struct Parsed
+    {
+        juce::uint32 id = 0;
+        size_t dataStart = 0, size = 0;
+    };
+
+    Parsed parsedAt (const std::string& b, size_t p)
+    {
+        const auto vint = [&b] (size_t at, int max, bool keepMarker, int& length) {
+            const auto first = (unsigned char) b[at];
+            length = 1;
+            while (length <= max && (first & (0x80 >> (length - 1))) == 0)
+                ++length;
+            juce::uint64 v = keepMarker ? first : (first & (0xff >> length));
+            for (int i = 1; i < length; ++i)
+                v = (v << 8) | (unsigned char) b[at + (size_t) i];
+            return v;
+        };
+        int idLength = 0, sizeLength = 0;
+        Parsed out;
+        out.id = (juce::uint32) vint (p, 4, true, idLength);
+        out.size = (size_t) vint (p + (size_t) idLength, 8, false, sizeLength);
+        out.dataStart = p + (size_t) idLength + (size_t) sizeLength;
+        return out;
+    }
+
+    // The reviewer's bypass shapes (craft.py), built from a file the muxer wrote: its EBML header, Info, Tracks and
+    // clusters, around one attachment of `bytes` that the scan must not be the only thing to stop.
+    std::string bypassFile (const juce::File& source, const std::string& variant, size_t bytes)
+    {
+        juce::MemoryBlock block;
+        source.loadFileAsData (block);
+        const std::string b ((const char*) block.getData(), block.getSize());
+        const auto ebml = parsedAt (b, 0);
+        const auto ebmlBytes = b.substr (0, ebml.dataStart + ebml.size);
+        const auto segment = parsedAt (b, ebmlBytes.size());
+        std::string info, tracks, clusters;
+        for (auto p = segment.dataStart; p < std::min (b.size(), segment.dataStart + segment.size);)
+        {
+            const auto e = parsedAt (b, p);
+            const auto raw = b.substr (p, e.dataStart + e.size - p);
+            if (e.id == 0x1549A966) info = raw;
+            if (e.id == 0x1654AE6B) tracks = raw;
+            if (e.id == 0x1F43B675) clusters += raw;
+            p = e.dataStart + e.size;
+        }
+        const auto big = attachments (attachedFile ("notes.txt", bytes));
+        const auto badTags = header ({ 0x12, 0x54, 0xc3, 0x67 }, 20) + header ({ 0x73, 0x73 }, 1000) + std::string (10, '\0');
+        const std::initializer_list<unsigned char> segmentId { 0x18, 0x53, 0x80, 0x67 };
+        if (variant == "control")
+            return ebmlBytes + element (segmentId, info + tracks + big + clusters);
+        if (variant == "aftersegment")
+            return ebmlBytes + element (segmentId, info + tracks) + big + clusters;
+        if (variant == "tagserror")
+            return ebmlBytes + element (segmentId, info + tracks + badTags + element ({ 0x4f, 0x00 }, std::string (16, '\0') + big) + clusters);
+        return ebmlBytes + element (segmentId, info + tracks + badTags + element ({ 0xec }, std::string (16, '\0') + big) + clusters);
+    }
+
+    // Every attachment or picture libav hands out of an opened file is within what a reader takes.
+    void expectExposedWithinTheBudget (const juce::File& file)
+    {
+        const auto format = av::openFormat (file);
+        if (format == nullptr)
+            return;
+        for (unsigned i = 0; i < format->nb_streams; ++i)
+        {
+            const auto& s = *format->streams[i];
+            EXPECT_LE ((juce::int64) s.codecpar->extradata_size, openBudgetBytes);
+            EXPECT_LE ((juce::int64) s.attached_pic.size, openBudgetBytes);
+            if (s.codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT)
+                EXPECT_LE ((juce::int64) s.codecpar->extradata_size, maxContainerMetadataBytes);
+        }
+    }
+}
+
+TEST (Limits, TheReviewersBypassFilesAreRefusedWithBoundedMemory)
+{
+    TempDir t;
+    const auto source = writeRawA3mkv (t.dir, "source.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false } });
+    const auto baseline = baselinePeakKb (t);
+    for (const auto* variant : { "control", "aftersegment", "tagserror", "voidtagserror" })
+    {
+        const auto bytes = bypassFile (source, variant, 20 * mebibyte);
+        const auto file = t.dir.getChildFile (juce::String (variant) + ".a3mkv");
+        ASSERT_TRUE (file.replaceWithData (bytes.data(), bytes.size()));
+        EXPECT_EQ (openTrack (file).status, Status::none) << variant;
+        EXPECT_EQ (TrackDecoder::open (file, 0), nullptr) << variant;
+        expectExposedWithinTheBudget (file);
+        // The same bytes under another name are probed, not forced to Matroska: the budget holds there too.
+        const auto renamed = t.dir.getChildFile (juce::String (variant) + ".mkv");
+        ASSERT_TRUE (file.copyFileTo (renamed));
+        expectExposedWithinTheBudget (renamed);
+        renamed.deleteFile();
+        for (const auto* command : { "info", "verify" })
+        {
+            const auto m = runMeasured (t, { command, file.getFullPathName() });
+            EXPECT_EQ (m.exitCode, 2) << variant << " " << command << ": " << m.err;
+            EXPECT_GT (m.peakKb, 0);
+            EXPECT_LT (m.peakKb, baseline + allowedGrowthKb) << variant << " " << command << " peaked at " << m.peakKb << " KB";
+            EXPECT_LT (m.seconds, 2.0) << variant;
+        }
+        file.deleteFile();
+    }
+}
+
+namespace
+{
+    std::string box (const char* type, const std::string& payload)
+    {
+        const auto size = (juce::uint32) (payload.size() + 8);
+        std::string out { (char) (size >> 24), (char) (size >> 16), (char) (size >> 8), (char) size };
+        return out + std::string (type, 4) + payload;
+    }
+
+    // An MP4 that is all cover: ftyp, then moov/udta/meta/ilst/covr/data of `bytes`.
+    std::string mp4WithCover (size_t bytes)
+    {
+        const auto data = box ("data", std::string ("\0\0\0\x0d\0\0\0\0", 8) + std::string (bytes, '\xff'));
+        const auto meta = box ("meta", std::string (4, '\0') + box ("hdlr", std::string (8, '\0') + "mdir" + std::string (13, '\0'))
+                                       + box ("ilst", box ("covr", data)));
+        return box ("ftyp", "M4A " + std::string (4, '\0') + "M4A mp42isom") + box ("moov", box ("udta", meta));
+    }
+}
+
+// The reviewer's case: an MP4 named .a3mkv with a 23 MB cover. A reader takes Matroska only, so it is refused before
+// libav reads anything; under another name libav probes it, and the budget ends the open.
+TEST (Limits, AnMp4IsRefusedCheaply)
+{
+    TempDir t;
+    const auto bytes = mp4WithCover (23 * 1000 * 1000);
+    const auto named = t.dir.getChildFile ("cover.a3mkv");
+    ASSERT_TRUE (named.replaceWithData (bytes.data(), bytes.size()));
+    juce::String why;
+    EXPECT_EQ (av::openFormat (named, &why), nullptr);
+    EXPECT_TRUE (why.contains ("not a Matroska file")) << why;
+    EXPECT_EQ (openTrack (named).status, Status::none);
+    const auto baseline = baselinePeakKb (t);
+    const auto m = runMeasured (t, { "info", named.getFullPathName() });
+    EXPECT_EQ (m.exitCode, 2);
+    EXPECT_LT (m.peakKb, baseline + allowedGrowthKb);
+    named.deleteFile();
+
+    const auto probed = t.dir.getChildFile ("cover.m4a");
+    const auto huge = mp4WithCover ((size_t) openBudgetBytes + 1000000);
+    ASSERT_TRUE (probed.replaceWithData (huge.data(), huge.size()));
+    why.clear();
+    const auto format = av::openFormat (probed, &why);
+    EXPECT_EQ (format, nullptr);
+    EXPECT_TRUE (why.contains ("before the first audio")) << why;
 }

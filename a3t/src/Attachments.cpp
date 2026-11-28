@@ -241,7 +241,7 @@ std::optional<Waveform> readWaveform (const juce::File& file)
 {
     try
     {
-        const auto format = av::openFormat (file);
+        const auto format = av::openFormat (file, nullptr, av::Input::a3mkv);
         if (format == nullptr)
             return std::nullopt;
         const auto bytes = av::attachment (*format, waveformAttachment);
@@ -260,7 +260,7 @@ std::optional<SectionFeatures> readSectionFeatures (const juce::File& file)
 {
     try
     {
-        const auto format = av::openFormat (file);
+        const auto format = av::openFormat (file, nullptr, av::Input::a3mkv);
         if (format == nullptr)
             return std::nullopt;
         const auto bytes = av::attachment (*format, sectionsAttachment);

@@ -8,9 +8,14 @@
 
 namespace a3t
 {
-// Walks the file as libav's demuxer reaches it: the top-level elements of each segment in order (a cluster of
-// unknown size child by child), every element a SeekHead points to, and after damage the next top-level ID. Reads
-// headers, file names and seek entries, never a payload. Sizes are as declared, even past the end of the file.
-// Nothing for a file that does not begin with an EBML header (not Matroska) or cannot be opened. Never throws.
+// Walks the segment's top-level elements in order (a cluster of unknown size child by child) and every element a
+// SeekHead points to; reads headers, attachment names and seek entries, never a payload. Sizes are as declared, even
+// past the end of the file. A structure it does not vouch for (an element overrunning its parent, an unreadable or
+// unknown-size header, data after the segment, more than maxScanLevel1 loaded top-level elements, more than
+// maxScanElements elements or maxScanAttachments attachments) is reported in `structureProblem`: the scan fails
+// closed, it never guesses where libav would resynchronise. A file cut short (the last element runs past the end)
+// is fine. Nothing for a file that does not begin with an EBML header (not Matroska). Reads with pread on `fd` and
+// never moves its offset. Never throws.
+std::optional<ContainerSizes> scanContainer (int fd, juce::int64 fileSize);
 std::optional<ContainerSizes> scanContainer (const juce::File&);
 }
