@@ -12,6 +12,8 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -231,6 +233,62 @@ inline juce::File handBuiltPcmFile (const juce::File& dir, const std::array<cons
     {
         sources[i] = a3t::copyPackets (wav);
         streams[i] = muxer.addAudio (sources[i]->parameters(), sources[i]->timeBase(), names[i], i == 0);
+    }
+    EXPECT_TRUE (muxer.addAttachment ("a3t.json", "application/json", juce::MemoryBlock (json.data(), json.size())));
+    EXPECT_TRUE (muxer.start());
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        a3t::av::Packet packet (av_packet_alloc());
+        while (sources[i]->next (*packet))
+            EXPECT_TRUE (muxer.write (*packet, streams[i], sources[i]->timeBase()));
+    }
+    EXPECT_TRUE (muxer.finish());
+    return out;
+}
+
+// One deliberate fault in a test file, on one audio track: a wrong name, a flipped default flag, a PCM
+// copy instead of FLAC (stems only matter), or a stem `frameDelta` frames longer (negative: shorter).
+struct TrackFault
+{
+    int track = -1;
+    std::optional<juce::String> name;
+    std::optional<bool> isDefault;
+    bool pcm = false;
+    juce::int64 frameDelta = 0;
+};
+
+// A file of track 0 plus `stems` stems, muxed by hand (not by the writer) and named by position
+// (a3t::trackName). `silentOriginal`: track 0 is digital silence and a3t.json says source "none".
+// Track 0 is always a PCM copy, the stems FLAC, all `frames` long unless `fault` says otherwise.
+inline juce::File writeTestA3mkv (const juce::File& dir, int stems, bool silentOriginal = false,
+                                  juce::int64 frames = 20000, const TrackFault& fault = {},
+                                  const juce::String& fileName = "tracks.a3mkv")
+{
+    constexpr int rate = 44100;
+    const auto original = writeTestWav (dir, "t-original.wav", rate, 2, 16, frames, silentOriginal ? 0.0 : 440.0);
+    const auto stemWav = writeTestWav (dir, "t-stem.wav", rate, 2, 16, frames, 330.0);
+    std::vector<std::unique_ptr<a3t::TrackSource>> sources;
+    sources.push_back (a3t::copyPackets (original));
+    for (int s = 1; s <= stems; ++s)
+    {
+        const auto length = frames + (fault.track == s ? fault.frameDelta : 0);
+        sources.push_back (fault.track == s && fault.pcm ? a3t::copyPackets (stemWav)
+                                                          : a3t::encodeFlac (stemWav, rate, 16, length));
+    }
+    a3t::A3tData data;
+    data.uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    data.track.audio.source = silentOriginal ? a3t::noOriginalSource : "original.wav";
+    const auto json = a3t::serialise (data).toStdString();
+    const auto out = dir.getChildFile (fileName);
+    a3t::MkvMuxer muxer;
+    EXPECT_TRUE (muxer.create (out));
+    std::vector<int> streams;
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        const auto faulty = fault.track == (int) i;
+        const auto name = faulty && fault.name ? *fault.name : a3t::trackName ((int) i);
+        const auto isDefault = faulty && fault.isDefault ? *fault.isDefault : i == 0;
+        streams.push_back (muxer.addAudio (sources[i]->parameters(), sources[i]->timeBase(), name, isDefault));
     }
     EXPECT_TRUE (muxer.addAttachment ("a3t.json", "application/json", juce::MemoryBlock (json.data(), json.size())));
     EXPECT_TRUE (muxer.start());

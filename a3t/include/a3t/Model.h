@@ -13,7 +13,13 @@
 // The in-memory form of a3t.json: what a track file carries besides its audio.
 namespace a3t
 {
-    constexpr int numStems = 4;
+    constexpr int numStems = 4;   // the stems a deck plays (and a3t.json labels); a file may hold more
+    constexpr int maxStems = 16;
+    constexpr int maxAudioTracks = 1 + maxStems;
+    inline constexpr const char* noOriginalSource = "none";   // track.audio.source of a file with a silent track 0
+
+    // Position is meaning: audio track 0 is the Original, track n >= 1 is Stem n.
+    juce::String trackName (int audioTrack);
     constexpr int formatVersion = 1;   // a3t.json
     constexpr int sidecarVersion = 2;
 

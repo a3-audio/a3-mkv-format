@@ -6,12 +6,12 @@
 
 #include <juce_core/juce_core.h>
 
-#include <array>
+#include <vector>
 
 namespace a3t
 {
     // keep: the original's packets are copied and the stems keep their rate and depth.
-    // Otherwise all five tracks become FLAC at sampleRate / bitDepth.
+    // Otherwise every track becomes FLAC at sampleRate / bitDepth.
     struct ConvertTarget
     {
         bool keep = true;
@@ -20,10 +20,16 @@ namespace a3t
         static ConvertTarget flac44k24() { return { false, 44100, 24 }; }
     };
 
+    // Track 0 is `original`, or, with noOriginal, digital silence as long as the stems (FLAC at the first stem's rate,
+    // kept depth and channels, or at the conversion target); exactly one of the two. stems[n - 1] is Stem n: 0 to
+    // maxStems entries, position is meaning. An empty File is a silent stem (generated like the silent original, from the
+    // first real stem, else the original); noOriginal needs at least one stem, and a request with no real audio at all
+    // (all stems empty, no original) is refused.
     struct WriteRequest
     {
         juce::File original;
-        std::array<juce::File, numStems> stems;
+        bool noOriginal = false;
+        std::vector<juce::File> stems;
         A3tData data;
         ConvertTarget convert;
         juce::File cover;   // optional: JPEG or PNG
@@ -40,6 +46,8 @@ namespace a3t
     // keeps its mode (and owner where permitted), and a symlink is followed, so the file it points to is
     // replaced and the link stays. On any failure
     // output is untouched and the temporary is gone. More than maxEvents events are refused (so is a rewrite).
+    // A malformed request (see WriteRequest) is refused before any audio is read or a file is touched. With noOriginal,
+    // data.track.audio describes the silent track and its source is noOriginalSource, whatever the caller gave.
     WriteResult writeTrack (const WriteRequest&);
 
     // Replaces the a3t.json attachment (and the tags and chapters derived from it) of an existing .a3mkv.
@@ -51,8 +59,8 @@ namespace a3t
     // data.track.audio is the file's (taken from it, not from data); data.revision is stored as given.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);
 
-    // The writer's own checks on an existing file: five audio tracks named Original, Stem 1..4, only the
-    // original flagged default, stems FLAC, all exactly as long as the original (decoded), and an a3t.json
+    // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
+    // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), and an a3t.json
     // attachment that reads as status ok. ok, or the first fault found.
     WriteResult verifyTrack (const juce::File&);
 }

@@ -91,3 +91,14 @@ TEST (Model, EqualityCoversTheRest)
     b.analysis.key = a.analysis.key;
     EXPECT_FALSE (a == b);
 }
+
+TEST (Model, TrackNameIsOriginalThenStemN)
+{
+    EXPECT_EQ (trackName (0), "Original");
+    EXPECT_EQ (trackName (1), "Stem 1");
+    EXPECT_EQ (trackName (4), "Stem 4");
+    EXPECT_EQ (trackName (5), "Stem 5");
+    EXPECT_EQ (trackName (maxStems), "Stem 16");
+    EXPECT_EQ (maxAudioTracks, 17);
+    EXPECT_STREQ (noOriginalSource, "none");
+}

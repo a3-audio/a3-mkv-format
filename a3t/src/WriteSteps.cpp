@@ -17,7 +17,6 @@
 
 namespace a3t::writing
 {
-const std::array<juce::String, numTracks> trackNames { "Original", "Stem 1", "Stem 2", "Stem 3", "Stem 4" };
 
 TemporaryFile::TemporaryFile (const juce::File& target)
 {
@@ -117,11 +116,11 @@ WriteResult failure (const juce::String& error)
 
 namespace
 {
-    // Packets go to the muxer in time order across the five tracks, so it never holds more than a few.
-    juce::String interleave (MkvMuxer& muxer, Sources& sources, const std::array<int, numTracks>& streams)
+    // Packets go to the muxer in time order across the tracks, so it never holds more than a few.
+    juce::String interleave (MkvMuxer& muxer, Sources& sources, const std::vector<int>& streams)
     {
-        std::array<av::Packet, numTracks> packets;
-        std::array<bool, numTracks> pending {};
+        std::vector<av::Packet> packets (sources.size());
+        std::vector<bool> pending (sources.size());
         const auto refill = [&] (size_t i)
         {
             pending[i] = sources[i]->next (*packets[i]);
@@ -131,12 +130,12 @@ namespace
         {
             packets[i].reset (av_packet_alloc());
             if (packets[i] == nullptr || ! refill (i))
-                return "cannot read " + trackNames[i];
+                return "cannot read " + trackName ((int) i);
         }
         for (;;)
         {
             int earliest = -1;
-            for (int i = 0; i < numTracks; ++i)
+            for (int i = 0; i < (int) sources.size(); ++i)
                 if (pending[(size_t) i]
                     && (earliest < 0
                         || av_compare_ts (packets[(size_t) i]->pts, sources[(size_t) i]->timeBase(),
@@ -149,7 +148,7 @@ namespace
             if (! muxer.write (*packets[e], streams[e], sources[e]->timeBase()))
                 return muxer.error();
             if (! refill (e))
-                return "cannot read " + trackNames[e];
+                return "cannot read " + trackName ((int) e);
         }
     }
 
@@ -178,10 +177,10 @@ namespace
         MkvMuxer muxer;
         if (! muxer.create (file))
             return muxer.error();
-        std::array<int, numTracks> streams {};
+        std::vector<int> streams (sources.size());
         for (size_t i = 0; i < sources.size(); ++i)
         {
-            streams[i] = muxer.addAudio (sources[i]->parameters(), sources[i]->timeBase(), trackNames[i], i == 0);
+            streams[i] = muxer.addAudio (sources[i]->parameters(), sources[i]->timeBase(), trackName ((int) i), i == 0);
             if (streams[i] < 0)
                 return muxer.error();
         }
@@ -196,12 +195,13 @@ namespace
 
     juce::String checkTrack (const AVStream& stream, size_t i)
     {
-        if (av::metadata (stream.metadata, "title") != trackNames[i])
-            return "track " + juce::String (i + 1) + " is not named " + trackNames[i];
+        const auto expected = trackName ((int) i);
+        if (av::metadata (stream.metadata, "title") != expected)
+            return "track " + juce::String ((int) i + 1) + " is not named " + expected;
         if (((stream.disposition & AV_DISPOSITION_DEFAULT) != 0) != (i == 0))
-            return trackNames[i] + " has the wrong default flag";
+            return expected + " has the wrong default flag";
         if (i > 0 && stream.codecpar->codec_id != AV_CODEC_ID_FLAC)
-            return trackNames[i] + " is not FLAC";
+            return expected + " is not FLAC";
         return {};
     }
 
@@ -217,10 +217,11 @@ namespace
     }
 
     // Every track as long as the target; a copied original that alone differs gets the conversion advice.
-    juce::String checkLengths (const juce::File& file, juce::int64 frames, const std::optional<juce::String>& copiedCodec)
+    juce::String checkLengths (const juce::File& file, int audioTracks, juce::int64 frames,
+                               const std::optional<juce::String>& copiedCodec)
     {
-        std::array<juce::int64, numTracks> counted {};
-        for (int i = 0; i < numTracks; ++i)
+        std::vector<juce::int64> counted ((size_t) audioTracks);
+        for (int i = 0; i < audioTracks; ++i)
             counted[(size_t) i] = countFrames (file, i).value_or (-1);
         const auto stemsRight = std::all_of (counted.begin() + 1, counted.end(),
                                              [frames] (juce::int64 n) { return n == frames; });
@@ -228,13 +229,14 @@ namespace
             return lossyCopyAdvice (*copiedCodec, counted[0], frames);
         for (size_t i = 0; i < counted.size(); ++i)
             if (counted[i] != frames)
-                return trackNames[i] + " is " + juce::String (counted[i]) + " frames long, not "
+                return trackName ((int) i) + " is " + juce::String (counted[i]) + " frames long, not "
                        + juce::String (frames);
         return {};
     }
 
-    // Five named audio tracks in order, flagged and coded as written; `json` is the a3t.json stream, if any.
-    juce::String checkStreams (const AVFormatContext& format, const AVStream*& json)
+    // 1 to maxAudioTracks named audio tracks in order, flagged and coded as written; `json` is the a3t.json
+    // stream, if any, and `audioTracks` how many audio tracks there are.
+    juce::String checkStreams (const AVFormatContext& format, const AVStream*& json, int& audioTracks)
     {
         std::vector<const AVStream*> audio;
         json = nullptr;
@@ -246,15 +248,16 @@ namespace
             else if (av::metadata (stream->metadata, "filename") == "a3t.json")
                 json = stream;
         }
-        if (audio.size() != (size_t) numTracks)
-            return "the file has " + juce::String ((int) audio.size()) + " audio tracks, not 5";
+        audioTracks = (int) audio.size();
+        if (audio.empty() || audio.size() > (size_t) maxAudioTracks)
+            return "the file has " + juce::String (audioTracks) + " audio tracks, not 1 to " + juce::String (maxAudioTracks);
         for (size_t i = 0; i < audio.size(); ++i)
             if (const auto error = checkTrack (*audio[i], i); error.isNotEmpty())
                 return error;
         return {};
     }
 
-    // What a reader relies on: five named audio tracks in order, equally long, and a3t.json.
+    // What a reader relies on: named audio tracks in order, equally long, and a3t.json.
     juce::String verify (const juce::File& file, juce::int64 frames, const A3tData& data,
                          const std::optional<juce::String>& copiedCodec)
     {
@@ -262,11 +265,12 @@ namespace
         if (format == nullptr)
             return "the written file cannot be opened";
         const AVStream* json = nullptr;
-        if (const auto error = checkStreams (*format, json); error.isNotEmpty())
+        int audioTracks = 0;
+        if (const auto error = checkStreams (*format, json, audioTracks); error.isNotEmpty())
             return error;
         if (const auto error = checkJson (json, data); error.isNotEmpty())
             return error;
-        return checkLengths (file, frames, copiedCodec);
+        return checkLengths (file, audioTracks, frames, copiedCodec);
     }
 
     juce::String checkStoredJson (const AVStream* stream)
@@ -289,14 +293,15 @@ WriteResult verifyExisting (const juce::File& file)
     if (format == nullptr)
         return failure ("not a readable Matroska file: " + file.getFullPathName());
     const AVStream* json = nullptr;
-    if (const auto error = checkStreams (*format, json); error.isNotEmpty())
+    int audioTracks = 0;
+    if (const auto error = checkStreams (*format, json, audioTracks); error.isNotEmpty())
         return failure (error);
     if (const auto error = checkStoredJson (json); error.isNotEmpty())
         return failure (error);
     const auto frames = countFrames (file, 0);
     if (! frames)
         return failure ("the original cannot be decoded");
-    if (const auto error = checkLengths (file, *frames, std::nullopt); error.isNotEmpty())
+    if (const auto error = checkLengths (file, audioTracks, *frames, std::nullopt); error.isNotEmpty())
         return failure (error);
     return { true, {} };
 }

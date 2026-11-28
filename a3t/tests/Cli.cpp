@@ -689,3 +689,252 @@ TEST (Cli, SeekbenchCompareRefusesLooseStemsOfDifferentFormats)
     EXPECT_TRUE (r.err.contains ("stem3.flac")) << r.err;
     EXPECT_TRUE (r.err.contains ("44100")) << r.err;
 }
+
+// --- any number of tracks (D6, D9) -----------------------------------------------------------------
+
+namespace
+{
+    // `build` arguments for `stems` stems (--stem1..), plus whatever `lead` starts with (--original F or --no-original).
+    juce::StringArray tracksArgs (const TempDir& t, const juce::StringArray& lead, int stems, const juce::File& out)
+    {
+        juce::StringArray args { "build" };
+        args.addArray (lead);
+        for (int s = 1; s <= stems; ++s)
+            args.addArray ({ "--stem" + juce::String (s),
+                             path (writeTestWav (t.dir, "s" + juce::String (s) + ".wav", 48000, 2, 16, 20000, 110.0 * s)) });
+        args.addArray ({ "--out", path (out) });
+        return args;
+    }
+
+    juce::StringArray withOriginal (const TempDir& t)
+    {
+        return { "--original", path (writeTestWav (t.dir, "o.wav", 48000, 2, 16, 20000, 440.0)) };
+    }
+
+    // True when `info` prints exactly this line.
+    bool infoHas (const Run& info, const juce::String& line)
+    {
+        return juce::StringArray::fromLines (info.out).contains (line);
+    }
+}
+
+TEST (Cli, BuildShorthandUnchanged)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, withOriginal (t), 4, out));
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "tracks: 5")) << info.out;
+    EXPECT_TRUE (infoHas (info, "stems: 4")) << info.out;
+    EXPECT_TRUE (infoHas (info, "original: yes")) << info.out;
+}
+
+TEST (Cli, BuildNoOriginalTwoStems)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, { "--no-original" }, 2, out));
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "tracks: 3")) << info.out;
+    EXPECT_TRUE (infoHas (info, "stems: 2")) << info.out;
+    EXPECT_TRUE (infoHas (info, "original: none")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+}
+
+TEST (Cli, BuildOriginalOnly)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, withOriginal (t), 0, out));
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "tracks: 1")) << info.out;
+    EXPECT_TRUE (infoHas (info, "stems: 0")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+}
+
+TEST (Cli, BuildSixStems)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, withOriginal (t), 6, out));
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_TRUE (infoHas (run (t, { "info", path (out) }), "tracks: 7"));
+}
+
+TEST (Cli, OriginalAndNoOriginalIsAUsageError)
+{
+    TempDir t;
+    auto lead = withOriginal (t);
+    lead.add ("--no-original");
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, lead, 1, out));
+    EXPECT_EQ (r.exitCode, 1);
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, NeitherIsAUsageError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, {}, 2, out));
+    EXPECT_EQ (r.exitCode, 1);
+    EXPECT_TRUE (r.err.contains ("--original")) << r.err;
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, StemGapIsAUsageError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    auto args = withOriginal (t);
+    args.insert (0, "build");
+    for (int s : { 1, 3 })
+        args.addArray ({ "--stem" + juce::String (s),
+                         path (writeTestWav (t.dir, "g" + juce::String (s) + ".wav", 48000, 2, 16, 20000, 220.0)) });
+    args.addArray ({ "--out", path (out) });
+    const auto r = run (t, args);
+    EXPECT_EQ (r.exitCode, 1);
+    EXPECT_TRUE (r.err.contains ("--stem2")) << r.err;
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, StemNamedEmptyIsASilentStem)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto s1 = writeTestWav (t.dir, "e1.wav", 48000, 2, 16, 20000, 220.0);
+    const auto s3 = writeTestWav (t.dir, "e3.wav", 48000, 2, 16, 20000, 330.0);
+    const auto r = run (t, { "build", "--original", path (writeTestWav (t.dir, "o.wav", 48000, 2, 16, 20000, 440.0)),
+                             "--stem1", path (s1), "--stem2", "empty", "--stem3", path (s3), "--out", path (out) });
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (infoHas (info, "tracks: 4")) << info.out;
+    EXPECT_TRUE (infoHas (info, "stems: 3")) << info.out;
+    EXPECT_TRUE (infoHas (info, "original: yes")) << info.out;
+    const auto v = run (t, { "verify", path (out) });
+    EXPECT_EQ (v.exitCode, 0) << v.err;
+    EXPECT_TRUE (v.out.isEmpty());
+}
+
+TEST (Cli, EmptyIsCaseSensitiveAndAnOmittedSlotStaysAnError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto s1 = writeTestWav (t.dir, "c1.wav", 48000, 2, 16, 20000, 220.0);
+    const auto s3 = writeTestWav (t.dir, "c3.wav", 48000, 2, 16, 20000, 330.0);
+    const auto o = path (writeTestWav (t.dir, "o.wav", 48000, 2, 16, 20000, 440.0));
+    const auto gap = run (t, { "build", "--original", o, "--stem1", path (s1), "--stem3", path (s3), "--out", path (out) });
+    EXPECT_EQ (gap.exitCode, 1);
+    EXPECT_TRUE (gap.err.contains ("--stem2")) << gap.err;
+    const auto upper = run (t, { "build", "--original", o, "--stem1", path (s1), "--stem2", "Empty", "--out", path (out) });
+    EXPECT_EQ (upper.exitCode, 2);   // a file named Empty, which does not exist
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, AllEmptyWithoutAnOriginalIsRefused)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    out.replaceWithText ("old");
+    const auto r = run (t, { "build", "--no-original", "--stem1", "empty", "--stem2", "empty", "--out", path (out) });
+    EXPECT_EQ (r.exitCode, 2);
+    EXPECT_TRUE (r.err.contains ("no audio to take length and format from")) << r.err;
+    EXPECT_EQ (out.loadFileAsString(), "old");
+    EXPECT_TRUE (noTemporaryIn (t.dir));
+}
+
+TEST (Cli, NoOriginalWithoutStemsIsAUsageError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, { "--no-original" }, 0, out));
+    EXPECT_EQ (r.exitCode, 1);
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, Stem17IsAUsageError)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    const auto r = run (t, tracksArgs (t, withOriginal (t), 17, out));
+    EXPECT_EQ (r.exitCode, 1);
+    EXPECT_TRUE (r.err.contains ("--stem17")) << r.err;
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, HostileFileNames)
+{
+    TempDir t;
+    const auto dashDir = t.dir.getChildFile ("--x");
+    ASSERT_TRUE (dashDir.createDirectory());
+    const auto original = writeTestWav (t.dir, "a, b (c).flac", 48000, 2, 16, 20000, 440.0);
+    const auto stem1 = writeTestWav (t.dir, juce::String (juce::CharPointer_UTF8 ("\xc3\x9c" "n\xc3\xaf.flac")), 48000, 2, 16, 20000, 220.0);
+    const auto stem2 = writeTestWav (dashDir, "s.flac", 48000, 2, 16, 20000, 330.0);
+    const auto out = t.dir.getChildFile ("h.a3mkv");
+    const auto r = run (t, { "build", "--original", path (original), "--stem1", path (stem1), "--stem2", path (stem2),
+                             "--out", path (out) });
+    EXPECT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+
+    // A value that looks like an option is still refused, as before.
+    const auto refused = run (t, { "build", "--original", "--stem1", path (stem1), "--out", path (out) });
+    EXPECT_EQ (refused.exitCode, 1) << refused.err;
+}
+
+TEST (Cli, VerifyOnSixTracksIsSilent)
+{
+    TempDir t;
+    const auto out = writeTestA3mkv (t.dir, 5);
+    const auto r = run (t, { "verify", path (out) });
+    EXPECT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_TRUE (r.out.isEmpty()) << r.out;
+}
+
+TEST (Cli, VerifyOnAWrongNameFails)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 3;
+    fault.name = "Drums";
+    const auto out = writeTestA3mkv (t.dir, 5, false, 20000, fault);
+    const auto r = run (t, { "verify", path (out) });
+    EXPECT_EQ (r.exitCode, 2);
+    EXPECT_TRUE (r.err.contains ("track 4 is not named Stem 3")) << r.err;   // 1-based "track N", as before
+}
+
+TEST (Cli, SeekbenchOnTwoStems)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    ASSERT_EQ (run (t, tracksArgs (t, { "--no-original" }, 2, out)).exitCode, 0);
+    const auto r = run (t, { "seekbench", path (out), "--seeks", "5" });
+    EXPECT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_TRUE (infoHas (r, "stems: 2")) << r.out;
+    EXPECT_TRUE (r.out.contains ("seeks: 5\n"));
+}
+
+TEST (Cli, SeekbenchRefusesOriginalOnly)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    ASSERT_EQ (run (t, tracksArgs (t, withOriginal (t), 0, out)).exitCode, 0);
+    const auto r = run (t, { "seekbench", path (out) });
+    EXPECT_EQ (r.exitCode, 2);
+    EXPECT_TRUE (r.err.contains ("no stems to read")) << r.err;
+}
+
+// Temporary: merge still rewrites five-track files only (Task 3 lifts it).
+TEST (Cli, MergeOnANonFiveTrackFileIsRefusedForNow)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("a.a3mkv");
+    ASSERT_EQ (run (t, tracksArgs (t, { "--no-original" }, 2, out)).exitCode, 0);
+    const auto side = rigRated (out, 4);
+    const auto r = run (t, { "merge", path (out), "--take", "all" });
+    EXPECT_EQ (r.exitCode, 2);
+    EXPECT_TRUE (r.err.contains ("it has 3 audio tracks, not 5")) << r.err;
+    EXPECT_TRUE (side.existsAsFile());
+}

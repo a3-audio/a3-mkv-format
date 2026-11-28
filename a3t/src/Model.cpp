@@ -7,6 +7,11 @@
 
 namespace a3t
 {
+    juce::String trackName (int audioTrack)
+    {
+        return audioTrack == 0 ? juce::String ("Original") : "Stem " + juce::String (audioTrack);
+    }
+
     namespace
     {
         bool same (const juce::var& a, const juce::var& b)

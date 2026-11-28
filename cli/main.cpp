@@ -10,6 +10,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -26,8 +27,10 @@ namespace
 
     const char* const usageText =
         "usage:\n"
-        "  a3t build  --original F --stem1 F --stem2 F --stem3 F --stem4 F --out F\n"
+        "  a3t build  (--original F | --no-original) [--stem1 F ... --stem16 F] --out F\n"
         "             [--meta meta.json] [--cover F] [--convert RATE/DEPTH]\n"
+        "             stems are numbered without gaps; --stemN empty is a silent stem (a file\n"
+        "             of that name: ./empty); --no-original needs at least --stem1\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -185,15 +188,66 @@ namespace
         return true;
     }
 
+    const juce::String silentStemWord = "empty";
+
+    juce::String stemFlag (int n) { return "--stem" + juce::String (n); }
+
+    // --stem1 .. --stem16, then the flags of the rest of build.
+    juce::StringArray buildValueFlags()
+    {
+        juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert" };
+        for (int s = 1; s <= a3t::maxStems; ++s)
+            flags.add (stemFlag (s));
+        return flags;
+    }
+
+    // The stems given, as --stem1..N; empty with `error` set when there is a gap (position is meaning).
+    std::vector<juce::File> stemsGiven (const Options& options, juce::String& error)
+    {
+        int highest = 0;
+        for (int s = 1; s <= a3t::maxStems; ++s)
+            if (options.has (stemFlag (s)))
+                highest = s;
+        std::vector<juce::File> stems;
+        for (int s = 1; s <= highest; ++s)
+        {
+            if (! options.has (stemFlag (s)))
+            {
+                error = "missing " + stemFlag (s) + " (stems are numbered without gaps, and " + stemFlag (highest) + " was given)";
+                return {};
+            }
+            // The word "empty" is a silent stem; ./empty is a file of that name.
+            stems.push_back (options.value (stemFlag (s)) == silentStemWord ? juce::File()
+                                                                              : fileArg (options.value (stemFlag (s))));
+        }
+        return stems;
+    }
+
+    // Exactly one of --original F and --no-original; a file without an original needs a stem.
+    juce::String checkOriginalChoice (const Options& options, size_t stemCount)
+    {
+        if (options.has ("--original") && options.has ("--no-original"))
+            return "--original and --no-original exclude each other";
+        if (! options.has ("--original") && ! options.has ("--no-original"))
+            return "give --original F, or --no-original for a file without an original";
+        if (options.has ("--no-original") && stemCount == 0)
+            return "--no-original needs at least --stem1";
+        return {};
+    }
+
     int build (const juce::StringArray& args)
     {
-        const auto options = parseOptions (args, { "--original", "--stem1", "--stem2", "--stem3", "--stem4", "--meta",
-                                                   "--out", "--cover", "--convert" }, {});
+        const auto options = parseOptions (args, buildValueFlags(), { "--no-original" });
         if (options.error.isNotEmpty() || options.positional.size() > 0)
             return usageError (options.error.isNotEmpty() ? options.error : "unexpected argument " + options.positional[0]);
-        const auto missing = missingOf (options, { "--original", "--stem1", "--stem2", "--stem3", "--stem4", "--out" });
-        if (missing.isNotEmpty())
+        if (const auto missing = missingOf (options, { "--out" }); missing.isNotEmpty())
             return usageError (missing);
+        juce::String stemError;
+        auto stems = stemsGiven (options, stemError);
+        if (stemError.isNotEmpty())
+            return usageError (stemError);
+        if (const auto choice = checkOriginalChoice (options, stems.size()); choice.isNotEmpty())
+            return usageError (choice);
 
         a3t::WriteRequest request;
         if (options.has ("--convert") && ! parseConvert (options.value ("--convert"), request.convert))
@@ -205,9 +259,10 @@ namespace
         if (request.data.revision == 0)
             request.data.revision = 1;
 
-        request.original = fileArg (options.value ("--original"));
-        for (int s = 0; s < a3t::numStems; ++s)
-            request.stems[(size_t) s] = fileArg (options.value ("--stem" + juce::String (s + 1)));
+        request.noOriginal = options.has ("--no-original");
+        if (! request.noOriginal)
+            request.original = fileArg (options.value ("--original"));
+        request.stems = std::move (stems);
         if (options.has ("--cover"))
             request.cover = fileArg (options.value ("--cover"));
         request.output = fileArg (options.value ("--out"));
@@ -246,6 +301,10 @@ namespace
             std::cout << a3t::serialise (opened.data) << "\n";
         std::cout << "status: " << statusName (opened.status) << "\n"
                   << "tracks: " << opened.layout.audioTracks << "\n"
+                  << "stems: " << opened.layout.stemCount() << "\n";
+        if (opened.status == a3t::Status::ok)
+            std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n";
+        std::cout
                   << "rate: " << opened.layout.sampleRate << "\n"
                   << "frames: " << opened.layout.lengthFrames << "\n"
                   << sidecarLine (opened) << "\n";
@@ -531,18 +590,24 @@ namespace
                   << "\n";
     }
 
-    // The four stems of an .a3mkv are audio tracks 1..4 (0 is the original).
+    // The stems a deck plays that the file has: audio tracks 1..4 as far as they exist (0 is the original).
+    int playableStems (const a3t::TrackLayout& layout) { return std::min (layout.stemCount(), a3t::numStems); }
+
     int seekbenchStems (const juce::File& file, int seeks, SeekRun& run, juce::String& error)
     {
         const auto opened = a3t::openTrack (file);
-        if (opened.status != a3t::Status::ok || ! opened.layout.isFiveTrack)
+        if (opened.status != a3t::Status::ok)
         {
-            error = opened.status != a3t::Status::ok ? whyNotOpened (opened)
-                                                     : "expected 5 audio tracks, found " + juce::String (opened.layout.audioTracks);
+            error = whyNotOpened (opened);
+            return exitFailure;
+        }
+        if (playableStems (opened.layout) == 0)
+        {
+            error = "no stems to read";
             return exitFailure;
         }
         Decoders decoders;
-        for (int stem = 1; stem <= a3t::numStems; ++stem)
+        for (int stem = 1; stem <= playableStems (opened.layout); ++stem)
             decoders.push_back (a3t::TrackDecoder::open (file, stem));
         for (const auto& d : decoders)
             if (d == nullptr)
@@ -553,11 +618,12 @@ namespace
         return measureSeeks (decoders, opened.layout.lengthFrames, seeks, run, error) ? exitOk : exitFailure;
     }
 
-    int seekbenchLoose (const juce::File& dir, int seeks, SeekRun& run, juce::String& error)
+    // `stems` loose files stem1.flac.., as many as the file under test has.
+    int seekbenchLoose (const juce::File& dir, int stems, int seeks, SeekRun& run, juce::String& error)
     {
         Decoders decoders;
         juce::int64 length = std::numeric_limits<juce::int64>::max();
-        for (int stem = 1; stem <= a3t::numStems; ++stem)
+        for (int stem = 1; stem <= stems; ++stem)
         {
             const auto stemFile = dir.getChildFile ("stem" + juce::String (stem) + ".flac");
             decoders.push_back (a3t::TrackDecoder::open (stemFile, 0));
@@ -571,7 +637,7 @@ namespace
             const auto& last = *decoders.back();
             if (last.sampleRate() != first.sampleRate() || last.channels() != first.channels())
             {
-                // One seek frame is used for all four, which only means the same moment at one format.
+                // One seek frame is used for all stems, which only means the same moment at one format.
                 error = stemFile.getFullPathName() + " is " + juce::String (last.sampleRate()) + " Hz, "
                         + juce::String (last.channels()) + " channels; stem1.flac is "
                         + juce::String (first.sampleRate()) + " Hz, " + juce::String (first.channels()) + " channels";
@@ -598,12 +664,15 @@ namespace
 
         SeekRun stems, loose;
         juce::String error;
-        if (seekbenchStems (fileArg (options.positional[0]), seeks, stems, error) != exitOk)
+        const auto file = fileArg (options.positional[0]);
+        if (seekbenchStems (file, seeks, stems, error) != exitOk)
             return failure (error);
+        const auto stemCount = playableStems (a3t::openTrack (file).layout);
         if (options.has ("--compare")
-            && seekbenchLoose (fileArg (options.value ("--compare")), seeks, loose, error) != exitOk)
+            && seekbenchLoose (fileArg (options.value ("--compare")), stemCount, seeks, loose, error) != exitOk)
             return failure (error);
 
+        std::cout << "stems: " << stemCount << "\n";
         printSeekRun (stems);
         if (options.has ("--compare"))
         {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Internal: one audio track of the file being written, as a stream of packets — either the
-// input's own packets, copied, or its audio encoded to FLAC.
+// input's own packets, copied, its audio encoded to FLAC, or generated silence encoded to FLAC.
 #pragma once
 #include "AvPtr.h"
 
@@ -41,6 +41,10 @@ std::unique_ptr<TrackSource> copyPackets (const juce::File&, int audioTrack = 0)
 // The first audio stream decoded, converted to `sampleRate` and `bitDepth` (16 or 24) and encoded
 // to FLAC, exactly `frames` long (cut or padded with silence); nullptr if it cannot be set up.
 std::unique_ptr<TrackSource> encodeFlac (const juce::File&, int sampleRate, int bitDepth, juce::int64 frames);
+
+// Digital silence, `channels` wide and exactly `frames` long, encoded to FLAC at `sampleRate` and `bitDepth` (16 or 24):
+// track 0 of a file without an original. nullptr if it cannot be set up.
+std::unique_ptr<TrackSource> silentFlac (int sampleRate, int bitDepth, int channels, juce::int64 frames);
 
 // Matroska stamps packets in whole milliseconds; a FLAC frame that starts between two of them gets a
 // rounded timestamp and a seek lands a few samples off. A block of this size always starts on one.

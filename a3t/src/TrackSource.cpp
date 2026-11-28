@@ -91,13 +91,15 @@ namespace
         bool init (const juce::File& file, int rate, int bitDepth, juce::int64 frames)
         {
             decoder = TrackDecoder::open (file, 0);
-            if (decoder == nullptr || frame == nullptr || (bitDepth != 16 && bitDepth != 24))
+            if (decoder == nullptr)
                 return false;
-            target = frames;
-            channels = decoder->channels();
-            sampleFormat = bitDepth == 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
-            av_channel_layout_default (&layout, channels);
-            return openEncoder (rate, bitDepth) && openResampler() && openFifo();
+            return openOutput (rate, bitDepth, decoder->channels(), frames) && openResampler();
+        }
+
+        // No input: the padding to the target length is the whole track.
+        bool initSilent (int rate, int bitDepth, int channelCount, juce::int64 frames)
+        {
+            return channelCount > 0 && frames > 0 && openOutput (rate, bitDepth, channelCount, frames);
         }
 
         ~FlacEncode() override { av_channel_layout_uninit (&layout); }
@@ -126,6 +128,17 @@ namespace
         }
 
     private:
+        bool openOutput (int rate, int bitDepth, int channelCount, juce::int64 frames)
+        {
+            if (frame == nullptr || (bitDepth != 16 && bitDepth != 24))
+                return false;
+            target = frames;
+            channels = channelCount;
+            sampleFormat = bitDepth == 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+            av_channel_layout_default (&layout, channels);
+            return openEncoder (rate, bitDepth) && openFifo();
+        }
+
         bool openEncoder (int rate, int bitDepth)
         {
             const auto* codec = avcodec_find_encoder (AV_CODEC_ID_FLAC);
@@ -188,7 +201,19 @@ namespace
             return avcodec_send_frame (encoder.get(), frame.get()) >= 0;
         }
 
+        // One step of input: decoded audio while there is any, then silence up to the target, a block at a
+        // time so that a long silent track never sits in memory whole.
         bool pullInput()
+        {
+            if (decoder != nullptr && ! decoderDone)
+                return pullDecoded();
+            if (queued < target)
+                return padBlock();
+            inputDone = true;
+            return true;
+        }
+
+        bool pullDecoded()
         {
             std::vector<std::vector<float>> block ((size_t) channels, std::vector<float> (decodeBlock));
             std::vector<float*> planes;
@@ -201,8 +226,8 @@ namespace
                 return false;
             if (n > 0)
                 return true;
-            inputDone = true;
-            return convert (nullptr, 0) && padToTarget();   // the resampler's tail, then silence to the length
+            decoderDone = true;
+            return convert (nullptr, 0);   // the resampler's tail
         }
 
         bool convert (const uint8_t** in, int count)
@@ -230,22 +255,17 @@ namespace
             return true;
         }
 
-        bool padToTarget()
+        bool padBlock()
         {
-            while (queued < target)
-            {
-                const auto count = (int) std::min<juce::int64> (target - queued, decodeBlock);
-                uint8_t** silence = nullptr;
-                if (av_samples_alloc_array_and_samples (&silence, nullptr, channels, count, sampleFormat, 0) < 0)
-                    return false;
-                av_samples_set_silence (silence, 0, count, channels, sampleFormat);
-                const auto ok = store ((void**) silence, count);
-                av_freep (&silence[0]);
-                av_freep (&silence);
-                if (! ok)
-                    return false;
-            }
-            return true;
+            const auto count = (int) std::min<juce::int64> (target - queued, decodeBlock);
+            uint8_t** silence = nullptr;
+            if (av_samples_alloc_array_and_samples (&silence, nullptr, channels, count, sampleFormat, 0) < 0)
+                return false;
+            av_samples_set_silence (silence, 0, count, channels, sampleFormat);
+            const auto ok = store ((void**) silence, count);
+            av_freep (&silence[0]);
+            av_freep (&silence);
+            return ok;
         }
 
         std::unique_ptr<TrackDecoder> decoder;
@@ -258,7 +278,7 @@ namespace
         AVSampleFormat sampleFormat = AV_SAMPLE_FMT_S32;
         int channels = 0;
         juce::int64 target = 0, queued = 0, sent = 0;
-        bool inputDone = false;
+        bool decoderDone = false, inputDone = false;
     };
 
     // Min and max block size from FLAC's STREAMINFO, which libav keeps bare or behind "fLaC" and a block header.
@@ -287,6 +307,12 @@ std::unique_ptr<TrackSource> encodeFlac (const juce::File& file, int sampleRate,
 {
     auto source = std::make_unique<FlacEncode>();
     return source->init (file, sampleRate, bitDepth, frames) ? std::move (source) : nullptr;
+}
+
+std::unique_ptr<TrackSource> silentFlac (int sampleRate, int bitDepth, int channels, juce::int64 frames)
+{
+    auto source = std::make_unique<FlacEncode>();
+    return source->initSilent (sampleRate, bitDepth, channels, frames) ? std::move (source) : nullptr;
 }
 
 int millisecondBlockSize (int sampleRate)

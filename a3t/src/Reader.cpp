@@ -15,8 +15,6 @@ namespace a3t
         using av::audioStreamIndex;
         using av::declaredLength;
 
-        constexpr int fiveTracks = 1 + numStems;
-
         bool isMatroska (const AVFormatContext& format)
         {
             return format.iformat != nullptr && juce::String (format.iformat->name).contains ("matroska");
@@ -67,7 +65,6 @@ namespace a3t
         {
             TrackLayout layout;
             layout.audioTracks = countAudioTracks (format);
-            layout.isFiveTrack = layout.audioTracks == fiveTracks;
             const auto& stream = *format.streams[audioStreamIndex (format, 0)];
             layout.sampleRate = stream.codecpar->sample_rate;
             layout.lengthFrames = exactLength (file, stream, format, data);

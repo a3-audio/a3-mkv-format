@@ -26,6 +26,7 @@ namespace
     {
         WriteRequest r;
         r.original = writeTestWav (t.dir, "original.wav", rate, originalChannels, bits, frames, 440.0);
+        r.stems.resize (numStems);
         for (int s = 0; s < numStems; ++s)
             r.stems[(size_t) s] = writeTestWav (t.dir, "stem" + juce::String (s) + ".wav", rate, 2, bits, frames,
                                                 stemFrequencies[(size_t) s]);
@@ -623,4 +624,536 @@ TEST (Writer, WritingOverASymlinkKeepsTheLinkAndTheMode)
     EXPECT_EQ (st.st_mode & 07777, 0640u);
     EXPECT_TRUE (noTemporaryIn (t.dir));
     EXPECT_TRUE (noTemporaryIn (linkDir));
+}
+
+TEST (Writer, VerifyAcceptsOneTwoSixAndSeventeenTracks)
+{
+    for (const int stems : { 0, 1, 5, 16 })
+    {
+        TempDir t;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, stems));
+        EXPECT_TRUE (result.ok) << stems << " stems: " << result.error;
+    }
+}
+
+TEST (Writer, VerifyAcceptsASilentOriginalFile)
+{
+    TempDir t;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 2, true));
+    EXPECT_TRUE (result.ok) << result.error;
+}
+
+TEST (Writer, VerifyRefusesEighteenTracks)
+{
+    TempDir t;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 17));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("18 audio tracks")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesAStemNamedWrong)
+{
+    for (const int track : { 2, 6, 16 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.name = "Track " + juce::String (track);
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 16, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        const auto expected = "track " + juce::String (track + 1) + " is not named " + trackName (track);   // 1-based
+        EXPECT_TRUE (result.error.contains (expected)) << result.error;
+    }
+}
+
+TEST (Writer, VerifyRefusesTheOriginalNamedWrong)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 0;
+    fault.name = "Stem 0";
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 1, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("Original")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesADefaultFlagOnAStem)
+{
+    for (const int track : { 1, 7 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.isDefault = true;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 8, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        EXPECT_TRUE (result.error.contains (trackName (track))) << result.error;
+        EXPECT_TRUE (result.error.contains ("default flag")) << result.error;
+    }
+}
+
+TEST (Writer, VerifyRefusesAMissingDefaultFlagOnTrackZero)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 0;
+    fault.isDefault = false;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 1, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("default flag")) << result.error;
+}
+
+TEST (Writer, VerifyRefusesANonFlacStem)
+{
+    for (const int track : { 1, 9 })
+    {
+        TempDir t;
+        TrackFault fault;
+        fault.track = track;
+        fault.pcm = true;
+        const auto result = verifyTrack (writeTestA3mkv (t.dir, 10, false, 20000, fault));
+        EXPECT_FALSE (result.ok) << track;
+        EXPECT_TRUE (result.error.contains (trackName (track))) << result.error;
+        EXPECT_TRUE (result.error.contains ("FLAC")) << result.error;
+    }
+}
+
+TEST (Writer, VerifyAcceptsANonFlacTrackZero)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 1);   // track 0 is a PCM copy
+    ASSERT_EQ (audioStreamsOf (file)[0].codec.substr (0, 3), "pcm");
+    EXPECT_TRUE (verifyTrack (file).ok);
+}
+
+TEST (Writer, VerifyRefusesAStemOneFrameShort)
+{
+    TempDir t;
+    TrackFault fault;
+    fault.track = 13;
+    fault.frameDelta = -1;
+    const auto result = verifyTrack (writeTestA3mkv (t.dir, 14, false, 20000, fault));
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("Stem 13")) << result.error;
+    EXPECT_TRUE (result.error.contains ("19999")) << result.error;
+    EXPECT_TRUE (result.error.contains ("20000")) << result.error;
+}
+
+// --- any number of stems, silent original (spec 3a) ------------------------------------------------
+
+namespace
+{
+    // An original (or none, with noOriginal set) plus `stems` stem WAVs of equal length; stems are sines at
+    // distinct pitches. `firstStemChannels` lets the first stem differ, to tell whose channels the silence takes.
+    WriteRequest stemsRequest (const TempDir& t, int stems, bool withOriginal, int rate = 44100, int bits = 16,
+                               juce::int64 frames = 10000, int firstStemChannels = 2)
+    {
+        WriteRequest r;
+        if (withOriginal)
+            r.original = writeTestWav (t.dir, "original.wav", rate, 2, bits, frames, 440.0);
+        else
+            r.noOriginal = true;
+        for (int s = 0; s < stems; ++s)
+            r.stems.push_back (writeTestWav (t.dir, "stem" + juce::String (s + 1) + ".wav", rate,
+                                             s == 0 ? firstStemChannels : 2, bits, frames, 220.0 + 55.0 * s));
+        r.data.track.title = "Test Title";
+        r.output = t.dir.getChildFile ("out.a3mkv");
+        return r;
+    }
+
+    std::vector<juce::File> missingStems (const TempDir& t, int count)
+    {
+        std::vector<juce::File> files;
+        for (int s = 0; s < count; ++s)
+            files.push_back (t.dir.getChildFile ("missing" + juce::String (s + 1) + ".wav"));
+        return files;
+    }
+
+    // Track names and default flags by position, the way verify expects them.
+    void expectTracksByPosition (const juce::File& file, size_t count)
+    {
+        const auto audio = audioStreamsOf (file);
+        ASSERT_EQ (audio.size(), count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            EXPECT_EQ (audio[i].title, trackName ((int) i).toStdString()) << i;
+            EXPECT_EQ (audio[i].isDefault, i == 0) << i;
+            if (i > 0)
+                EXPECT_EQ (audio[i].codec, "flac") << i;
+        }
+        const auto verified = verifyTrack (file);
+        EXPECT_TRUE (verified.ok) << verified.error;
+    }
+
+    // A refusal must come before anything is touched: an existing output keeps its bytes, no temporary is left.
+    void expectRefusedUntouched (WriteRequest r, const TempDir& t, const juce::String& needle)
+    {
+        r.output.replaceWithText ("the old file");
+        const auto before = bytesOf (r.output);
+        const auto result = writeTrack (r);
+        EXPECT_FALSE (result.ok);
+        EXPECT_TRUE (result.error.contains (needle)) << result.error;
+        EXPECT_EQ (bytesOf (r.output), before);
+        EXPECT_TRUE (noTemporaryIn (t.dir));
+    }
+
+    A3tData storedData (const juce::File& file)
+    {
+        const auto streams = streamsOf (file);
+        const auto* json = attachmentNamed (streams, "a3t.json");
+        if (json == nullptr)
+            return {};
+        return parse (juce::String::fromUTF8 (json->bytes.data(), (int) json->bytes.size())).data;
+    }
+
+    juce::var storedJson (const juce::File& file)
+    {
+        const auto streams = streamsOf (file);
+        const auto* json = attachmentNamed (streams, "a3t.json");
+        if (json == nullptr)
+            return {};
+        return juce::JSON::parse (juce::String::fromUTF8 (json->bytes.data(), (int) json->bytes.size()));
+    }
+
+    bool allZero (const Channels& channels)
+    {
+        for (const auto& c : channels)
+            for (const auto v : c)
+                if (v != 0.0f)
+                    return false;
+        return true;
+    }
+}
+
+TEST (Writer, FiveTracksAsBefore)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 4, true);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 5));
+    const char* names[] = { "Original", "Stem 1", "Stem 2", "Stem 3", "Stem 4" };
+    const auto audio = audioStreamsOf (r.output);
+    for (size_t i = 0; i < audio.size(); ++i)
+        EXPECT_EQ (audio[i].title, names[i]);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+    EXPECT_EQ (storedData (r.output).track.audio.source, "original.wav");
+    for (int s = 0; s < 4; ++s)
+        EXPECT_EQ (decodeAll (r.output, s + 1), decodeAll (r.stems[(size_t) s], 0)) << s;
+}
+
+TEST (Writer, OriginalOnly)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 0, true);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 1));
+    EXPECT_EQ (decodeAll (r.output, 0), decodeAll (r.original, 0));
+}
+
+TEST (Writer, OriginalAndTwoStems)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 2, true);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 3));
+    EXPECT_EQ (decodeAll (r.output, 2), decodeAll (r.stems[1], 0));
+}
+
+TEST (Writer, OriginalAndFiveStems)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 5, true);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 6));
+    EXPECT_EQ (audioStreamsOf (r.output)[5].title, "Stem 5");
+    EXPECT_EQ (decodeAll (r.output, 5), decodeAll (r.stems[4], 0));
+}
+
+TEST (Writer, SixteenStemsOkSeventeenRefused)
+{
+    TempDir t;
+    auto r = stemsRequest (t, maxStems, true, 44100, 16, 2000);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, (size_t) maxAudioTracks));
+    EXPECT_EQ (decodeAll (r.output, 16), decodeAll (r.stems[15], 0));
+
+    // Refused on the count alone: the extra stem does not even exist, so no audio was read.
+    r.stems.push_back (t.dir.getChildFile ("missing17.wav"));
+    expectRefusedUntouched (r, t, "17 stems; the cap is 16");
+}
+
+TEST (Writer, NoOriginalFourStems)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 4, false, 44100, 16, 10000, 1);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 5));
+    const auto silent = probeAudio (r.output, 0);
+    ASSERT_TRUE (silent.has_value());
+    EXPECT_EQ (silent->codecName, "flac");
+    EXPECT_EQ (silent->channels, 1);   // the first stem's
+    EXPECT_EQ (silent->sampleRate, 44100);
+    EXPECT_EQ (silent->bitDepth, 16);
+    EXPECT_EQ (countFrames (r.output, 0), juce::int64 (10000));
+    const auto samples = decodeAll (r.output, 0);
+    ASSERT_EQ (samples.size(), 1u);
+    EXPECT_EQ (samples[0].size(), 10000u);
+    EXPECT_TRUE (allZero (samples));
+    for (int s = 0; s < 4; ++s)
+        EXPECT_EQ (decodeAll (r.output, s + 1), decodeAll (r.stems[(size_t) s], 0)) << s;
+
+    const auto audio = storedData (r.output).track.audio;
+    EXPECT_EQ (audio.codec, "flac");
+    EXPECT_EQ (audio.source, noOriginalSource);
+    EXPECT_EQ (audio.channels, 1);
+    EXPECT_EQ (audio.sampleRate, 44100);
+    EXPECT_EQ (audio.bitDepth, 16);
+    EXPECT_EQ (audio.bitrate, 0);
+    EXPECT_NEAR (audio.lengthSeconds, 10000.0 / 44100.0, 1e-9);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+}
+
+TEST (Writer, NoOriginalOneStem)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 1, false, 48000, 24, 7777);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 2));
+    EXPECT_EQ (probeAudio (r.output, 0)->bitDepth, 24);
+    EXPECT_EQ (probeAudio (r.output, 0)->sampleRate, 48000);
+    EXPECT_EQ (countFrames (r.output, 0), juce::int64 (7777));
+    EXPECT_TRUE (allZero (decodeAll (r.output, 0)));
+}
+
+TEST (Writer, NoOriginalForcesSourceNone)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, false);
+    r.data.track.audio.source = "x.wav";
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_EQ (storedData (r.output).track.audio.source, "none");
+}
+
+TEST (Writer, NoOriginalAtTheTargetRateAndDepth)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 3, false, 48000, 16, 24000);
+    r.convert = ConvertTarget::flac44k24();
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 4));
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto info = probeAudio (r.output, i);
+        ASSERT_TRUE (info.has_value());
+        EXPECT_EQ (info->sampleRate, 44100) << i;
+        EXPECT_EQ (info->bitDepth, 24) << i;
+        EXPECT_EQ (countFrames (r.output, i), juce::int64 (22050)) << i;
+    }
+    EXPECT_TRUE (allZero (decodeAll (r.output, 0)));
+    const auto audio = storedData (r.output).track.audio;
+    EXPECT_EQ (audio.sampleRate, 44100);
+    EXPECT_EQ (audio.bitDepth, 24);
+    EXPECT_EQ (audio.source, "none");
+}
+
+TEST (Writer, NoOriginalWithoutStemsIsRefused)
+{
+    TempDir t;
+    expectRefusedUntouched (stemsRequest (t, 0, false), t, "needs at least one stem");
+}
+
+TEST (Writer, OriginalAndNoOriginalIsRefused)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.noOriginal = true;
+    r.original = t.dir.getChildFile ("missing.wav");   // the refusal comes before any audio is read
+    r.stems = missingStems (t, 2);
+    expectRefusedUntouched (r, t, "both an original and no original");
+}
+
+TEST (Writer, NeitherIsRefused)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.original = juce::File();
+    r.stems = missingStems (t, 2);
+    expectRefusedUntouched (r, t, "no original given");
+}
+
+namespace
+{
+    // `silent` (0-based) stems of a request of `count` stems are replaced by an empty File; the rest stay real.
+    void expectSilentStems (int count, bool withOriginal, std::initializer_list<int> silent)
+    {
+        TempDir t;
+        auto r = stemsRequest (t, count, withOriginal);
+        const auto real = r.stems;
+        for (const auto s : silent)
+            r.stems[(size_t) s] = juce::File();
+        const auto result = writeTrack (r);
+        ASSERT_TRUE (result.ok) << result.error;
+        ASSERT_NO_FATAL_FAILURE (expectTracksByPosition (r.output, 1 + count));
+        EXPECT_TRUE (verifyTrack (r.output).ok);
+        const auto frames = decodeAll (r.output, withOriginal ? 0 : 1)[0].size();
+        for (int s = 0; s < count; ++s)
+        {
+            const auto written = decodeAll (r.output, s + 1);
+            EXPECT_EQ (written[0].size(), frames) << s;
+            if (std::find (silent.begin(), silent.end(), s) != silent.end())
+                EXPECT_TRUE (allZero (written)) << s;
+            else
+                EXPECT_EQ (written, decodeAll (real[(size_t) s], 0)) << s;
+        }
+        EXPECT_EQ (audioStreamsOf (r.output)[(size_t) silent.begin()[0] + 1].title, "Stem " + juce::String (silent.begin()[0] + 1));
+    }
+}
+
+TEST (Writer, ASilentStemInTheMiddle) { expectSilentStems (4, true, { 1 }); }
+TEST (Writer, ASilentFirstStemTakesItsFormatFromTheNextOnes) { expectSilentStems (3, false, { 0 }); }
+TEST (Writer, ATrailingSilentStem) { expectSilentStems (3, true, { 2 }); }
+
+TEST (Writer, AllSilentStemsWithARealOriginalAreFine)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.stems = { juce::File(), juce::File() };
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_TRUE (allZero (decodeAll (r.output, 1)));
+    EXPECT_TRUE (allZero (decodeAll (r.output, 2)));
+    EXPECT_EQ (decodeAll (r.output, 0), decodeAll (r.original, 0));
+    EXPECT_TRUE (verifyTrack (r.output).ok);
+}
+
+TEST (Writer, AllSilentStemsWithoutAnOriginalAreRefused)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, false);
+    r.stems = { juce::File(), juce::File() };
+    expectRefusedUntouched (r, t, "no audio to take length and format from");
+}
+
+TEST (Writer, ASilentStemDoesNotHideALengthMismatchOfTheRealOnes)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 3, true);
+    r.stems[0] = juce::File();
+    r.stems[2] = writeTestWav (t.dir, "long.wav", 44100, 2, 16, 10007, 550.0);
+    expectRefusedUntouched (r, t, "track lengths differ");
+}
+
+TEST (Writer, DifferentLengthsRefusedNamingEveryTrack)
+{
+    for (const bool withOriginal : { true, false })
+    {
+        TempDir t;
+        auto r = stemsRequest (t, 5, withOriginal);
+        r.stems[3] = writeTestWav (t.dir, "long.wav", 44100, 2, 16, 10007, 550.0);
+        expectRefusedUntouched (r, t, "track lengths differ");
+        const auto result = writeTrack (r);
+        for (int i = withOriginal ? 0 : 1; i <= 5; ++i)
+            EXPECT_TRUE (result.error.contains (trackName (i) + " ")) << i << ": " << result.error;
+        EXPECT_EQ (result.error.contains ("Original"), withOriginal) << result.error;
+        EXPECT_TRUE (result.error.contains ("10007")) << result.error;
+        EXPECT_TRUE (result.error.contains ("10000")) << result.error;
+
+        r.output.deleteFile();
+        EXPECT_FALSE (writeTrack (r).ok);
+        EXPECT_FALSE (r.output.exists());
+        EXPECT_TRUE (noTemporaryIn (t.dir));
+    }
+}
+
+TEST (Writer, DifferentRatesRefusedInKeepMode)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, false);
+    r.stems[1] = writeTestWav (t.dir, "fast.wav", 48000, 2, 16, 10000, 330.0);
+    expectRefusedUntouched (r, t, "48000");
+    EXPECT_TRUE (writeTrack (r).error.contains ("sample rates differ"));
+}
+
+// Guards against an encoder that stores zeros verbatim: a minute of 24-bit stereo silence stays tiny.
+TEST (Writer, SilentTrackIsSmall)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 1, false, 44100, 24, 60 * 44100);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    size_t bytes = 0;
+    for (const auto& p : packetsOf (r.output, 0, 1 << 20))
+        bytes += p.size();
+    EXPECT_GT (bytes, 0u);
+    EXPECT_LT (bytes, 50u * 1024u);
+    EXPECT_EQ (countFrames (r.output, 0), juce::int64 (60 * 44100));
+    EXPECT_TRUE (allZero (decodeAll (r.output, 0)));
+}
+
+// What an older StemDeck checks (D12): exactly five audio tracks and a3t.json version 1.
+TEST (Writer, SilentFileOpensAsFiveTracksVersionOne)
+{
+    TempDir t;
+    const auto r = stemsRequest (t, 4, false);
+    ASSERT_TRUE (writeTrack (r).ok);
+    const auto opened = openTrack (r.output);
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.layout.audioTracks, 5);
+    EXPECT_EQ (opened.layout.lengthFrames, 10000);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+}
+
+// A caller's data taken from a file without an original must not make a real original claim "none".
+TEST (Writer, RealOriginalNeverClaimsNone)
+{
+    TempDir t;
+    auto r = stemsRequest (t, 2, true);
+    r.data.track.audio.source = noOriginalSource;
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_EQ (storedData (r.output).track.audio.source, "original.wav");
+}
+
+// Silence is padded block by block: lengths around the encoder's and the padding's block sizes come out exact.
+class SilentTrackLength : public ::testing::TestWithParam<juce::int64> {};
+
+TEST_P (SilentTrackLength, IsExactAndZero)
+{
+    const auto frames = GetParam();
+    TempDir t;
+    const auto r = stemsRequest (t, 1, false, 44100, 16, frames);
+    const auto result = writeTrack (r);
+    ASSERT_TRUE (result.ok) << frames << ": " << result.error;
+    EXPECT_EQ (countFrames (r.output, 0), frames);
+    const auto samples = decodeAll (r.output, 0);
+    ASSERT_EQ (samples.size(), 2u);
+    EXPECT_EQ ((juce::int64) samples[0].size(), frames);
+    EXPECT_TRUE (allZero (samples));
+}
+
+INSTANTIATE_TEST_SUITE_P (Writer, SilentTrackLength,
+                          ::testing::Values (juce::int64 (1), juce::int64 (4091), juce::int64 (4092),
+                                             juce::int64 (4093), juce::int64 (4096), juce::int64 (8184)));
+
+TEST (Writer, EmptyStemsAreRefused)
+{
+    for (const bool withOriginal : { true, false })
+    {
+        TempDir t;
+        expectRefusedUntouched (stemsRequest (t, 2, withOriginal, 44100, 16, 0), t, "the stems are empty");
+        auto r = stemsRequest (t, 2, withOriginal, 44100, 16, 0);
+        r.output.deleteFile();   // left by expectRefusedUntouched
+        EXPECT_FALSE (writeTrack (r).ok);
+        EXPECT_FALSE (r.output.exists());
+        EXPECT_TRUE (noTemporaryIn (t.dir));
+    }
 }

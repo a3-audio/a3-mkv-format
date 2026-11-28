@@ -25,6 +25,7 @@ namespace
     {
         WriteRequest r;
         r.original = writeTestWav (t.dir, "original.wav", sampleRate, 2, 24, frames, 440.0);
+        r.stems.resize (numStems);
         for (int s = 0; s < numStems; ++s)
             r.stems[(size_t) s] = writeTestWav (t.dir, "stem" + juce::String (s) + ".wav", sampleRate, 2, 24, frames,
                                                 220.0 + 110.0 * s);
