@@ -36,8 +36,10 @@ a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or re
 a3t build ... --stem-source a3-stem-separator --model-set space4 --separator-version v0.3-12-gabc1234 \
           --created-at 2026-10-29T19:24:10Z --grid-method btrack   # how the stems and the grid were made (below)
 a3t add song.a3mkv --stem-source ni-stems [--grid-method manual]     # set them on an existing file, alone or with the blobs
+a3t build ... --tag REPLAYGAIN_TRACK_GAIN=-7.64 --tag COPYRIGHT=...  # the source file's tags (below), repeatable
+a3t add song.a3mkv --tag URL=https://... --tag UPC=...              # replace all of the file's tags with these
 a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original,
-                                         # waveform, sections, rate, frames
+                                         # waveform, sections, tags, rate, frames
 a3t verify song.a3mkv                    # the writer's checks: names, FLAC stems, exact lengths, a3t.json
 a3t merge song.a3mkv --list              # what the rig changed in the sidecar
 a3t merge song.a3mkv --take all          # take it into the file (or none / KEY,KEY); removes the sidecar
@@ -73,6 +75,48 @@ within one column of the file's length, and no feature frame may start after the
 carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode) is refused by that
 verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
 is dropped by `merge`, `add` and `rewriteMetadata`, since the writer sets the pointers from the attachments it writes.
+
+## Source tags (format v1.3)
+
+A prepared track keeps every tag of the file it was made from (Copyright, URL, UPC, ReplayGain, ...), not only the
+few that have fields of their own in `track`. They sit in `track.tags` as an ordered list of name/value pairs,
+verbatim: order, duplicate names and case are kept. The key is additive: a file without it is a valid v1 file, a
+writer omits it when the list is empty (so the library's existing files keep their a3t.json byte for byte through a
+rewrite), and the format's major version stays 1.
+
+```json
+"track": { "title": "...", ..., "audio": { ... },
+           "tags": [ { "name": "REPLAYGAIN_TRACK_GAIN", "value": "-7.64 dB" },
+                     { "name": "ARTIST", "value": "First" }, { "name": "ARTIST", "value": "Second" } ] }
+```
+
+| Limit | |
+|---|---|
+| entries | at most 256 |
+| `name` | string, 1 to 256 bytes, no `=` |
+| `value` | string, 0 to 4096 bytes (empty allowed) |
+| both | valid UTF-8 (no overlong forms, surrogates or code points above U+10FFFF), no control characters (U+0000 to U+001F and U+007F to U+009F, so no TAB, CR or LF either) |
+
+Whoever reads the source file's tags replaces a line break in a value with a space before handing it over; the
+library does not repair, it refuses. As for v1.2, the reader takes the list as stored, beyond the limits too, and
+writes it back unchanged (other keys inside an entry are kept); a `tags` that is not a list of objects with a string
+`name` and a string `value` is kept as an unknown key. `verify` and the writer refuse what the limits do not allow,
+naming the entry (`track.tags[3] name "A=B" holds '='`), so `merge`, `add` and `rewriteMetadata` refuse such a file
+and leave it as it was. An empty list is written as no key at all.
+
+`a3t build` takes `--tag NAME=VALUE`, repeatable, split at the first `=` (`--tag A=b=c` is name `A`, value `b=c`;
+`--tag COMMENT=` is an empty value); given at all, the options replace the meta file's `tags`. `a3t add FILE --tag
+...` replaces the file's whole list with the given tags (alone or together with the other `add` options); without
+`--tag` the list stays. As for the other fields, `revision` stays, the audio is copied packet for packet and the
+result is verified. `a3t info` prints `tags: N`, and the JSON above it shows them. A name that begins with `--`
+cannot be given on the command line (the argument would read as the next option). In the library: `TrackInfo::tags` (a vector of
+`SourceTag`), `checkTags`, `replaceTags`, `WriteRequest::data.track.tags` and `TrackAdditions::tags`.
+
+An older a3t (before v1.3) reads such a file as status ok and keeps `tags` among the track's unknown keys, which
+every rewrite writes back unchanged, so its `merge`, `add` and `rewriteMetadata` keep them; since the writer puts
+`tags` last in `track`, exactly where an older writer appends unknown keys, a file this library wrote comes out
+with the same text as well.
+An older `verify` does not check the limits.
 
 ## Stem source and grid method (format v1.2)
 
