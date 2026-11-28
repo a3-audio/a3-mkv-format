@@ -228,35 +228,55 @@ A reader checks what a file will cost before it spends it, so a damaged or hosti
 with bounded memory instead of stalling the deck that loads it. None of this changes the format: the writer stays
 within every limit, so a file it writes reads whole.
 
-**Attachments, before anything is read.** libav reads every attachment into memory while it opens a Matroska file,
-so the library walks the file's element headers first (`checkAttachmentSizes`, in front of every libav open of the
-library: `openTrack`, `TrackDecoder`, `readWaveform`, `readSectionFeatures`, `verifyTrack`, the rewrites). It reads
-headers, attachment names and seek entries, never a payload, and follows the file the way libav does (every
-top-level element of the segment, a cluster of unknown size child by child, every SeekHead entry, and the next
-top-level ID after damage). Sizes count as declared, whether or not the file holds that many bytes.
+**Attachments, before anything is read.** libav reads every attachment into memory while it opens a Matroska file
+and keeps about five times the file's metadata for as long as the file is open (measured: a 15 MiB attachment took
+`a3t info` from 37 to 113 MB; StemDeck opens a file once per stem). So every libav open of the library (`openTrack`,
+`TrackDecoder`, `readWaveform`, `readSectionFeatures`, `verifyTrack`, the rewrites) goes through two gates on one
+read-only file descriptor:
+
+1. *The container scan* (`checkAttachmentSizes`) reads the element headers, attachment names and seek entries, never
+   a payload: every top-level element of the segment, a cluster of unknown size child by child, every element a
+   SeekHead points to. Sizes count as declared, whether or not the file holds that many bytes. It does not guess
+   where libav would resynchronise after damage; it refuses a structure it cannot vouch for (an element that
+   overruns its parent, an unreadable or unknown-size header, data after the segment), and its own work is bounded
+   (64 top-level elements as in libav, 262144 headers, 32 attachments). A file cut short inside its last element is
+   fine. An attachment's name is read as libav stores it, up to the first NUL; a name longer than 1024 bytes is not
+   one a3t knows and is held to the cap for other attachments, which is never larger than the cap of the name
+   libav reports.
+2. *The open budget.* libav reads the file through a counting reader that ends the open once it has read
+   `openBudgetBytes` (the metadata cap, 1 MiB for `find_stream_info`, 128 KiB of read buffers: 22151168 bytes)
+   before the first audio, and never past the size the file had when it was opened. Whatever the scan misses, libav
+   cannot load more than that. A file the writer makes needs about 1.7 MB.
+
+A reader takes the file as Matroska only (so does any open of a file named `*.a3mkv`): an MP4 renamed to `.a3mkv` is
+refused before libav reads it. The writer's source audio is still probed, under the same budget.
 
 | Attachment | Cap | Why |
 |---|---|---|
 | `a3t.json` | 8 MiB (8388608 bytes) | The largest legitimate a3t.json, every list at its cap (below) and every tag at its longest, is 2.0 MB; four times that leaves room for long free-text fields. |
-| `waveform.bin` | 16 MiB (16777216 bytes) | 150 columns per second (the suggested rate) for the original and four stems over two hours, the longest track the caps plan for: 16 + 5 x 150 x 7200 x 2 = 10800016 bytes, plus half again. More tracks or columns fit for proportionally shorter tracks: 17 tracks at 150 columns per second up to 54 minutes, 5 tracks at 1000 up to 27 minutes. |
-| `sections.bin` | 5760032 bytes | The format's own maximum: 32 + 180000 frames x 32. |
-| any other (`cover.jpg`, `cover.png`, unknown) | 16 MiB | A cover is rarely above a few MB. |
-| all of the file's metadata together | 32 MiB | Every top-level element libav reads at open (attachments, tags, chapters, track headers, cues), the audio clusters excepted. a3t.json, waveform.bin and sections.bin at their caps come to 29.5 MiB. |
+| `waveform.bin` | 12 MiB (12582912 bytes) | 150 columns per second (the suggested rate) for the original and four stems over two hours: 16 + 5 x 150 x 7200 x 2 = 10800016 bytes, plus a sixth. More tracks or columns fit for proportionally shorter tracks: 17 tracks at 150 columns per second up to 41 minutes. |
+| `sections.bin` | 5760032 bytes | The format's own maximum: 32 + 180000 frames x 32 (two hours at 180 BPM need 691232). |
+| any other (`cover.jpg`, `cover.png`, unknown) | 4 MiB | A cover is rarely above 1 MB. |
+| all of the file's metadata together | 20 MiB | Every top-level element libav reads at open (attachments, tags, chapters, track headers, cues), the audio clusters excepted. It covers a waveform at its cap, two hours of sections, the largest legitimate a3t.json and a cover at its cap (18.7 MiB), and keeps one open under about 140 MB (measured: 129 MB for `a3t info` on such a file). |
 
-A file beyond any of them is not opened at all: `openTrack` returns status `none` with `error` naming the
-attachment, its size and the cap (`a3t.json is 9000000 bytes; the cap is 8388608`), `TrackDecoder::open` returns
-nothing, `readWaveform`/`readSectionFeatures` return nothing, `verifyTrack` and the rewrites fail with that text, and
+A set longer than about 2 h 19 min with the original and four stems (a recorded DJ mix) has a waveform above the cap
+at 150 columns per second. Write its waveform at fewer columns per second (75 doubles the length that fits), or leave
+`waveform.bin` out and let StemDeck compute it on load.
+
+A file beyond any gate is not opened at all: `openTrack` returns status `none` with `error` naming the reason
+(`a3t.json is 9000000 bytes; the cap is 8388608`), `TrackDecoder::open` returns nothing,
+`readWaveform`/`readSectionFeatures` return nothing, `verifyTrack` and the rewrites fail with that text, and
 `a3t info` and `a3t verify` print it and exit with 2, as for any unreadable file. A whole file is refused, not just
 the attachment, because libav would read every attachment of it whichever one the caller wants. The blob decoders
 check the counts in a blob's header against its real size before they allocate anything, so a waveform header that
-claims 2^31 columns costs nothing. Within the caps, libav keeps about 3.5 times the file's metadata in memory for
-as long as the file is open, once per open.
+claims 2^31 columns costs nothing.
 
 **a3t.json, before it is parsed.** JUCE's parser spends memory per value and inserts every key it has not seen
 into a global string pool (quadratic in the number of distinct keys: 8 MiB of distinct keys took minutes). So
 before parsing, the text (a3t.json or a sidecar) is refused as `damaged` when it is above 8 MiB, nests deeper than
 64, has more than 262144 separators (`,` and `:` outside strings; the largest legitimate a3t.json has 71028), has an
-object with more than 256 keys or has more than 1024 distinct keys (`jsonLimitProblem`).
+object with more than 256 keys or has more than 1024 distinct keys (`jsonLimitProblem`). Every `:` directly inside an
+object counts as a key, whatever whitespace stands before it (JUCE skips everything `iswspace` accepts there).
 
 **Lists, as they are read.** Every list keeps at most its cap, the way events always have:
 
@@ -270,15 +290,17 @@ object with more than 256 keys or has more than 1024 distinct keys (`jsonLimitPr
 | `events` | 512 | as before |
 
 A longer list is not an error for a reader: the file opens with status ok and the first entries up to the cap, and
-`overLimit` (in `Loaded` and `OpenResult`) names the list, how long it was and the cap
+`overLimit` (in `Loaded` and `OpenResult`) names the list, how many entries the reader would take from it (entries
+it skips anyway, such as a cue without a time, do not count) and the cap
 (`track.tags has 300 entries; the cap is 256`); `a3t info` prints it as `over limit: ...`. `verify` refuses such a
 file, and so do `merge`, `add` and `rewriteMetadata` (a rewrite would drop the rest), leaving it as it was. The
 writer refuses longer lists up front (`checkValues`). Sidecar lists are cut the same way, without a report.
 
 **Files that read differently now.** Nothing the writer of this repository can write now is refused. A file that an
 earlier writer could write and that is now refused whole: an a3t.json above 8 MiB (only through very long free text),
-a waveform above 16 MiB (more than five tracks for longer than the table says, or more than 150 columns per
-second), a cover above 16 MiB, or more than 32 MiB of metadata. A file that opens but that `verify` now refuses: more
+a waveform above 12 MiB (more than 2 h 19 min of five tracks at 150 columns per second, more tracks for shorter, or
+more columns per second), a cover above 4 MiB, more than 20 MiB of metadata, or a container a reader cannot vouch for
+(data after the segment, an element overrunning its parent). A file that opens but that `verify` now refuses: more
 than 1024 cues or loops, 4096 phrases or 256 `myTags` (cut on reading), and more than 512 events (always cut on
 reading; `verify` used to pass it silently). A file as the library's files are made today (150 columns per second,
 the original and four stems, under two hours, a cover of a few MB) is within every cap.
