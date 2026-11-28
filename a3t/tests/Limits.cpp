@@ -295,6 +295,18 @@ TEST (Limits, JsonOfAHostileShapeIsNotParsed)
         EXPECT_EQ (parse (json).status, Status::damaged);
         EXPECT_LT (secondsSince (start), 1.0);
     }
+    // A ':' takes the string before it as its key only once: the reviewer's hashdos.json (one 6 MB string, then
+    // `{` + 255 colons + `}` over and over) once rehashed the 6 MB string at every colon, 57.6 s.
+    {
+        std::string hashdos = "[\"" + std::string (6 * 1000 * 1000, 'A') + "\"";
+        while (hashdos.size() < (size_t) maxJsonBytes - 300)
+            hashdos += ",{" + std::string (255, ':') + "}";
+        hashdos += "]";
+        const auto start = std::chrono::steady_clock::now();
+        const juce::String json (hashdos);
+        EXPECT_FALSE (jsonLimitProblem (json).isEmpty());
+        EXPECT_LT (secondsSince (start), 1.0);
+    }
     // Keys and separators inside strings are text, not structure.
     const auto inString = R"({"version":1,"track":{"comment":")" + std::string (2 * (size_t) maxJsonSeparators, ',') + R"("}})";
     EXPECT_TRUE (jsonLimitProblem (juce::String (inString)).isEmpty());

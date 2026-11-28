@@ -521,6 +521,7 @@ namespace a3t
             std::vector<int> keysPerLevel;   // per open container: its key count, or -1 for an array
             std::unordered_set<std::string_view> distinctKeys;
             std::string_view lastString;
+            bool stringPending = false;   // a string ended since the last structural character
             int separators = 0;
             for (size_t i = 0; i < size; ++i)
             {
@@ -531,8 +532,12 @@ namespace a3t
                     while (i < size && bytes[i] != c)
                         i += bytes[i] == '\\' ? 2 : 1;
                     lastString = std::string_view (bytes + start, std::min (i, size) - start);
+                    stringPending = true;
                     continue;
                 }
+                const auto keyBefore = stringPending;
+                if (c == '[' || c == '{' || c == ']' || c == '}' || c == ',' || c == ':')
+                    stringPending = false;
                 if (c == '[' || c == '{')
                 {
                     if ((int) keysPerLevel.size() >= maxJsonDepth)
@@ -547,6 +552,9 @@ namespace a3t
                         return "it has more than " + juce::String (maxJsonSeparators) + " values";
                     if (c != ':' || keysPerLevel.empty() || keysPerLevel.back() < 0)
                         continue;
+                    // Each string is hashed at most once, so hashing stays within the length of the text.
+                    if (! keyBefore)
+                        return "a ':' in an object has no key before it";
                     if (++keysPerLevel.back() > maxJsonObjectKeys)
                         return "an object has more than " + juce::String (maxJsonObjectKeys) + " keys";
                     if (distinctKeys.insert (lastString).second && (int) distinctKeys.size() > maxJsonDistinctKeys)
