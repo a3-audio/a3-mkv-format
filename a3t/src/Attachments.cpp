@@ -220,7 +220,7 @@ juce::String checkWaveform (const Waveform& w, int audioTracks, juce::int64 fram
     const auto expected = fileSeconds (frames, rate) * w.columnsPerSecond;
     if (std::abs ((double) w.columns() - expected) > 1.0)
         return "waveform.bin has " + juce::String (w.columns()) + " columns; the file's length makes "
-               + juce::String (std::ceil (expected), 0) + " at " + juce::String (w.columnsPerSecond) + " per second";
+               + juce::String (expected, 2) + " at " + juce::String (w.columnsPerSecond) + " per second";
     return {};
 }
 

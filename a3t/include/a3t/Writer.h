@@ -58,7 +58,9 @@ namespace a3t
     // a unique temporary beside it, verified as in writeTrack, and renamed over the original (mode, owner and
     // symlinks as in writeTrack).
     // Refused, with the file untouched, unless it opens as status ok, data.uuid is its uuid, and its audio tracks
-    // pass verifyTrack's stream checks (count, names, default flag, codecs): a rewrite never repairs.
+    // pass verifyTrack's stream checks (count, names, default flag, codecs): a rewrite never repairs. A copied
+    // waveform.bin or sections.bin of a newer version (or one that does not decode) fails the verification, so such a
+    // file is refused too; an analysis pointer without its attachment is dropped (the writer sets the pointers).
     // data.track.audio is the file's (taken from it, not from data, so a silent original keeps source "none");
     // data.revision is stored as given.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);

@@ -160,6 +160,62 @@ TEST (Attachments, DecodeRefusesWhatIsNotAVersionOneBlob)
     EXPECT_FALSE (decodeSectionFeatures (encodeSectionFeatures (nanLevel)));
 }
 
+TEST (Attachments, DecodeRefusesHugeHeadersBeforeReadingAnyPeaks)
+{
+    // Every header field at its maximum, and nothing behind it: refused on the header alone.
+    juce::MemoryBlock allOnes (16);
+    allOnes.fillWith (0xff);
+    std::memcpy (allOnes.getData(), "A3WF", 4);
+    allOnes[4] = 1;
+    allOnes[5] = 0;
+    EXPECT_FALSE (decodeWaveform (allOnes));
+    // A valid rate, but 65535 tracks of 2^32 - 1 columns claimed by a 16 byte blob.
+    auto claims = allOnes;
+    claims[8] = 100;
+    claims[9] = claims[10] = claims[11] = 0;
+    EXPECT_FALSE (decodeWaveform (claims));
+
+    auto tooManyFrames = encodeSectionFeatures (testFeatures (1));
+    const juce::uint32 frames = (juce::uint32) maxSectionFrames + 1;
+    for (int i = 0; i < 4; ++i)
+        tooManyFrames[8 + i] = (char) (frames >> (8 * i));
+    EXPECT_FALSE (decodeSectionFeatures (tooManyFrames));
+}
+
+TEST (Attachments, DecodeRefusesAnInfiniteStartOrHopAndIgnoresTheReservedField)
+{
+    auto infiniteStart = testFeatures (2);
+    infiniteStart.startSeconds = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE (decodeSectionFeatures (encodeSectionFeatures (infiniteStart)));
+    auto infiniteHop = testFeatures (2);
+    infiniteHop.hopSeconds = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE (decodeSectionFeatures (encodeSectionFeatures (infiniteHop)));
+
+    const auto reserved = withByte (withByte (encodeSectionFeatures (testFeatures (2)), 12, 0x5a), 15, 0xa5);
+    const auto back = decodeSectionFeatures (reserved);
+    ASSERT_TRUE (back.has_value());
+    EXPECT_EQ (*back, testFeatures (2));
+}
+
+TEST (Attachments, AStoredMinusOneTwentyEightIsAccepted)
+{
+    auto w = testWaveform (1, 100, 20000, rate);
+    w.peaks[0] = -128;
+    EXPECT_EQ (decodeWaveform (encodeWaveform (w)), w);
+}
+
+TEST (Attachments, TheColumnRuleIsWithinOneColumnOfTheExactLength)
+{
+    constexpr juce::int64 handFrames = 20000;   // 45.35 columns at 100 per second
+    EXPECT_EQ (checkWaveform (testWaveform (2, 100, handFrames, rate, -1), 2, handFrames, rate), "");   // 45
+    EXPECT_EQ (checkWaveform (testWaveform (2, 100, handFrames, rate, 0), 2, handFrames, rate), "");    // 46
+    const auto over = checkWaveform (testWaveform (2, 100, handFrames, rate, 1), 2, handFrames, rate);  // 47
+    EXPECT_TRUE (over.contains ("47 columns")) << over;
+    EXPECT_TRUE (over.contains ("45.35")) << over;
+    const auto under = checkWaveform (testWaveform (2, 100, handFrames, rate, -2), 2, handFrames, rate);  // 44
+    EXPECT_FALSE (under.isEmpty());
+}
+
 // ---- a3t.json's pointers ----
 
 TEST (Attachments, PointersRoundTripThroughA3tJsonAndKeepUnknownKeys)

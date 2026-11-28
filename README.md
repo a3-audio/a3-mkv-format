@@ -32,8 +32,9 @@ a3t build --original o.flac --stem1 s1.flac --stem2 s2.flac --stem3 s3.flac --st
 a3t build --no-original --stem1 s1.flac --stem2 s2.flac --out two.a3mkv   # track 0 becomes silence
 a3t build --original o.flac --stem1 s1.flac ... --stem6 s6.flac --out six.a3mkv   # up to --stem16
 a3t build ... --waveform waveform.bin --features sections.bin   # with the analysis attachments (below)
-a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or replace them; the audio is copied, not re-encoded
-a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original, waveform, sections, rate, frames
+a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or replace them; audio copied, not re-encoded
+a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original,
+                                         # waveform, sections, rate, frames
 a3t verify song.a3mkv                    # the writer's checks: names, FLAC stems, exact lengths, a3t.json
 a3t merge song.a3mkv --list              # what the rig changed in the sidecar
 a3t merge song.a3mkv --take all          # take it into the file (or none / KEY,KEY); removes the sidecar
@@ -65,6 +66,11 @@ does (every audio track copied packet for packet, the same refusals), and change
 `revision`. Both commands check a blob against the file before writing: a waveform must cover every audio track and be
 within one column of the file's length, and no feature frame may start after the file's end.
 
+`merge`, `add` and `rewriteMetadata` copy the attachments they do not replace and verify the result, so a file that
+carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode) is refused by that
+verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
+is dropped by `merge`, `add` and `rewriteMetadata`, since the writer sets the pointers from the attachments it writes.
+
 ## Analysis attachments (format v1.1)
 
 Two optional attachments carry what StemDeck otherwise computes on load: `waveform.bin` (the stems' waveform) and
@@ -95,12 +101,14 @@ Both attachments have the MIME type `application/octet-stream`. All numbers are 
 | 16 | tracks x columns x 2 | peaks, int8: track-major, then per column `min`, `max` |
 
 Column `k` covers `[k / cps, (k + 1) / cps)` of the track, so it is anchored to the track like StemDeck's scrolling
-columns (`WaveformColumns.h`), and a file of `N` seconds has `ceil(N x cps)` columns (`verify` accepts one column
-either way). A peak is the lowest and highest sample of the column over all of the track's channels, times 127,
-rounded and clamped to -127..127: linear, as `juce::AudioThumbnail` stores and draws its own (8 bit min/max).
+columns (`WaveformColumns.h`), and a file of `N` seconds has `ceil(N x cps)` columns; `verify` accepts any count
+within one column of `N x cps` itself (for 45.35: 45 and 46, not 47). A peak is the lowest and highest sample of the
+column over all of the track's channels, times 127, rounded and clamped to -127..127 when written: linear, as
+`juce::AudioThumbnail` stores and draws its own (8 bit min/max). A stored -128 is accepted on read.
 A reader draws a pixel column as the min/max of the stored columns inside it. StemDeck's scrolling view at its
 closest zoom (2 s over about 2000 px) needs 1000 columns per second, at its default (8 s) about 125; 150 is the
-suggested rate, 300 bytes per track per second: about 540 kB for six minutes of five tracks. The decks draw stems 1 to 4 (tracks 1 to 4); the original's waveform is there for the library preview.
+suggested rate, 300 bytes per track per second: about 540 kB for six minutes of five tracks. The decks draw stems
+1 to 4 (tracks 1 to 4); the original's waveform is there for the library preview.
 
 ### `sections.bin`
 
@@ -110,7 +118,7 @@ suggested rate, 300 bytes per track per second: about 540 kB for six minutes of 
 | 4 | 2 | version, uint16 = 1 |
 | 6 | 2 | stems, uint16 = 4 (always the four stems a deck plays) |
 | 8 | 4 | frames, uint32: 0 to 180000 |
-| 12 | 4 | reserved, 0 |
+| 12 | 4 | reserved, uint32: written 0, ignored on read |
 | 16 | 8 | startSeconds, float64 |
 | 24 | 8 | hopSeconds, float64, positive |
 | 32 | frames x 32 | per frame `rms[4]`, then `onsets[4]`, float32, finite and not negative |
