@@ -45,12 +45,22 @@ namespace a3t
         juce::var extra;
     };
 
+    // a3t.json's pointer to an analysis attachment (Attachments.h). The writer sets it from the attachments it
+    // actually writes, whatever the caller's data says: present exactly when the attachment is.
+    struct AttachmentRef
+    {
+        juce::String attachment;
+        int version = 0;
+        juce::var extra;
+    };
+
     struct Analysis
     {
         std::optional<double> bpm;
         std::optional<Key> key;
         std::optional<Grid> grid;
         std::optional<Loudness> loudness;
+        std::optional<AttachmentRef> waveform, sections;   // v1.1; a reader without them computes on load
         juce::var extra;
     };
 

@@ -3,6 +3,7 @@
 #include "WriteSteps.h"
 
 #include "MkvMuxer.h"
+#include "a3t/Attachments.h"
 #include "a3t/Derived.h"
 #include "a3t/Json.h"
 
@@ -112,6 +113,31 @@ juce::String lossyCopyAdvice (const juce::String& codec, juce::int64 copiedFrame
 WriteResult failure (const juce::String& error)
 {
     return { false, error };
+}
+
+void putAnalysis (const AnalysisAttachments& analysis, std::vector<Attachment>& attachments)
+{
+    const auto put = [&attachments] (const juce::String& filename, const juce::MemoryBlock& bytes)
+    {
+        attachments.erase (std::remove_if (attachments.begin(), attachments.end(),
+                                           [&] (const Attachment& a) { return a.filename == filename; }),
+                           attachments.end());
+        attachments.push_back ({ filename, "application/octet-stream", bytes });
+    };
+    if (analysis.waveform)
+        put (waveformAttachment, encodeWaveform (*analysis.waveform));
+    if (analysis.sections)
+        put (sectionsAttachment, encodeSectionFeatures (*analysis.sections));
+}
+
+juce::String checkAnalysisFits (const AnalysisAttachments& analysis, int audioTracks, juce::int64 frames, int rate)
+{
+    if (analysis.waveform)
+        if (const auto error = checkWaveform (*analysis.waveform, audioTracks, frames, rate); error.isNotEmpty())
+            return error;
+    if (analysis.sections)
+        return checkSectionFeatures (*analysis.sections, frames, rate);
+    return {};
 }
 
 namespace
@@ -257,7 +283,44 @@ namespace
         return {};
     }
 
-    // What a reader relies on: named audio tracks in order, equally long, and a3t.json.
+    // An analysis attachment, if the file has one, decodes and fits the file, and a3t.json points to it by its
+    // name and version; a pointer needs its attachment.
+    template <typename Blob, typename Decode, typename Check>
+    juce::String checkAnalysisAttachment (const AVFormatContext& format, const std::optional<AttachmentRef>& pointer,
+                                          const char* filename, int version, Decode decode, Check fits)
+    {
+        const auto bytes = av::attachment (format, filename);
+        if (! bytes)
+            return pointer ? "a3t.json points to " + juce::String (filename) + ", which the file does not carry"
+                           : juce::String();
+        const std::optional<Blob> blob = decode (*bytes);
+        if (! blob)
+            return juce::String (filename) + " does not decode as version " + juce::String (version)
+                   + " (damaged, or from a newer version of the format)";
+        if (const auto error = fits (*blob); error.isNotEmpty())
+            return error;
+        if (! pointer || pointer->attachment != filename || pointer->version != version)
+            return "a3t.json does not point to " + juce::String (filename) + " (version " + juce::String (version) + ")";
+        return {};
+    }
+
+    juce::String checkAnalysis (const AVFormatContext& format, const Analysis& analysis, int audioTracks,
+                                juce::int64 frames)
+    {
+        const auto rate = format.streams[av::audioStreamIndex (format, 0)]->codecpar->sample_rate;
+        const auto waveformError = checkAnalysisAttachment<Waveform> (
+            format, analysis.waveform, waveformAttachment, waveformVersion,
+            [] (const juce::MemoryBlock& b) { return decodeWaveform (b); },
+            [&] (const Waveform& w) { return checkWaveform (w, audioTracks, frames, rate); });
+        if (waveformError.isNotEmpty())
+            return waveformError;
+        return checkAnalysisAttachment<SectionFeatures> (
+            format, analysis.sections, sectionsAttachment, sectionsVersion,
+            [] (const juce::MemoryBlock& b) { return decodeSectionFeatures (b); },
+            [&] (const SectionFeatures& f) { return checkSectionFeatures (f, frames, rate); });
+    }
+
+    // What a reader relies on: named audio tracks in order, equally long, a3t.json, and the analysis attachments.
     juce::String verify (const juce::File& file, juce::int64 frames, const A3tData& data,
                          const std::optional<juce::String>& copiedCodec)
     {
@@ -270,15 +333,19 @@ namespace
             return error;
         if (const auto error = checkJson (json, data); error.isNotEmpty())
             return error;
-        return checkLengths (file, audioTracks, frames, copiedCodec);
+        if (const auto error = checkLengths (file, audioTracks, frames, copiedCodec); error.isNotEmpty())
+            return error;
+        return checkAnalysis (*format, data.analysis, audioTracks, frames);
     }
 
-    juce::String checkStoredJson (const AVStream* stream)
+    juce::String checkStoredJson (const AVStream* stream, A3tData& data)
     {
         if (stream == nullptr)
             return "a3t.json is missing";
         const auto& p = *stream->codecpar;
-        switch (parse (juce::String::fromUTF8 ((const char*) p.extradata, p.extradata_size)).status)
+        const auto loaded = parse (juce::String::fromUTF8 ((const char*) p.extradata, p.extradata_size));
+        data = loaded.data;
+        switch (loaded.status)
         {
             case Status::ok:    return {};
             case Status::newer: return "a3t.json is from a newer version of the format";
@@ -306,24 +373,42 @@ WriteResult verifyExisting (const juce::File& file)
     int audioTracks = 0;
     if (const auto error = checkStreams (*format, json, audioTracks); error.isNotEmpty())
         return failure (error);
-    if (const auto error = checkStoredJson (json); error.isNotEmpty())
+    A3tData data;
+    if (const auto error = checkStoredJson (json, data); error.isNotEmpty())
         return failure (error);
     const auto frames = countFrames (file, 0);
     if (! frames)
         return failure ("the original cannot be decoded");
     if (const auto error = checkLengths (file, audioTracks, *frames, std::nullopt); error.isNotEmpty())
         return failure (error);
+    if (const auto error = checkAnalysis (*format, data.analysis, audioTracks, *frames); error.isNotEmpty())
+        return failure (error);
     return { true, {} };
 }
 
 namespace
 {
+    // The pointers are file facts: present exactly for the analysis attachments written.
+    A3tData withAnalysisPointers (A3tData data, const std::vector<Attachment>& attachments)
+    {
+        const auto pointerTo = [&attachments] (const char* filename, int version) -> std::optional<AttachmentRef>
+        {
+            for (const auto& a : attachments)
+                if (a.filename == filename)
+                    return AttachmentRef { filename, version, {} };
+            return std::nullopt;
+        };
+        data.analysis.waveform = pointerTo (waveformAttachment, waveformVersion);
+        data.analysis.sections = pointerTo (sectionsAttachment, sectionsVersion);
+        return data;
+    }
 }
 
-WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, Sources& sources, const A3tData& data,
+WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, Sources& sources, const A3tData& given,
                            const std::vector<Attachment>& attachments, juce::int64 frames, int rate,
                            const std::optional<juce::String>& copiedCodec)
 {
+    const auto data = withAnalysisPointers (given, attachments);
     // A reader keeps maxEvents; more would be written, verified against the same text, and cut on the next read.
     if (data.events.size() > (size_t) maxEvents)
         return failure (juce::String ((juce::int64) data.events.size()) + " events; the cap is " + juce::String (maxEvents));

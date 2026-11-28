@@ -4,7 +4,9 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 
 extern "C"
 {
@@ -63,6 +65,21 @@ inline int audioStreamIndex (const AVFormatContext& format, int track)
         if (format.streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio++ == track)
             return (int) i;
     return -1;
+}
+
+// The bytes of the first non-image attachment of that file name (libav hands an image out as a picture
+// stream, anything else as extradata); nothing if there is none.
+inline std::optional<juce::MemoryBlock> attachment (const AVFormatContext& format, const char* filename)
+{
+    for (unsigned i = 0; i < format.nb_streams; ++i)
+    {
+        const auto& stream = *format.streams[i];
+        if (stream.codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT || metadata (stream.metadata, "filename") != filename)
+            continue;
+        const auto& p = *stream.codecpar;
+        return juce::MemoryBlock (p.extradata, (size_t) std::max (p.extradata_size, 0));
+    }
+    return std::nullopt;
 }
 
 // Samples in the stream: its own duration, else the container's; 0 if neither is known.

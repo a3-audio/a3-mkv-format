@@ -22,16 +22,8 @@ namespace a3t
 
         juce::String attachedJson (const AVFormatContext& format)
         {
-            for (unsigned i = 0; i < format.nb_streams; ++i)
-            {
-                const auto& stream = *format.streams[i];
-                if (stream.codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT
-                    || av::metadata (stream.metadata, "filename") != "a3t.json")
-                    continue;
-                const auto& p = *stream.codecpar;
-                return juce::String::fromUTF8 ((const char*) p.extradata, p.extradata_size);
-            }
-            return {};
+            const auto bytes = av::attachment (format, "a3t.json");
+            return bytes ? juce::String::fromUTF8 ((const char*) bytes->getData(), (int) bytes->getSize()) : juce::String();
         }
 
         int countAudioTracks (const AVFormatContext& format)

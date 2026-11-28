@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "a3t/Attachments.h"
 #include "a3t/Audio.h"
 #include "a3t/Bench.h"
 #include "a3t/Json.h"
@@ -31,6 +32,8 @@ namespace
         "             [--meta meta.json] [--cover F] [--convert RATE/DEPTH]\n"
         "             stems are numbered without gaps; --stemN empty is a silent stem (a file\n"
         "             of that name: ./empty); --no-original needs at least --stem1\n"
+        "             [--waveform waveform.bin] [--features sections.bin]\n"
+        "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]   (at least one)\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -125,6 +128,30 @@ namespace
         return {};
     }
 
+    // --- analysis blobs (build, add) -------------------------------------------------------------
+
+    // --waveform and --features: blob files in the format's own layout (README), checked as they are read.
+    juce::String loadAnalysis (const Options& options, a3t::AnalysisAttachments& analysis)
+    {
+        if (options.has ("--waveform"))
+        {
+            const auto file = fileArg (options.value ("--waveform"));
+            juce::MemoryBlock bytes;
+            if (! file.loadFileAsData (bytes) || ! (analysis.waveform = a3t::decodeWaveform (bytes)))
+                return "--waveform: " + file.getFullPathName() + " is not a waveform.bin of version "
+                       + juce::String (a3t::waveformVersion);
+        }
+        if (options.has ("--features"))
+        {
+            const auto file = fileArg (options.value ("--features"));
+            juce::MemoryBlock bytes;
+            if (! file.loadFileAsData (bytes) || ! (analysis.sections = a3t::decodeSectionFeatures (bytes)))
+                return "--features: " + file.getFullPathName() + " is not a sections.bin of version "
+                       + juce::String (a3t::sectionsVersion);
+        }
+        return {};
+    }
+
     // --- build ----------------------------------------------------------------------------------
 
     bool isDigits (const juce::String& text, int maxLength)
@@ -195,7 +222,7 @@ namespace
     // --stem1 .. --stem16, then the flags of the rest of build.
     juce::StringArray buildValueFlags()
     {
-        juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert" };
+        juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert", "--waveform", "--features" };
         for (int s = 1; s <= a3t::maxStems; ++s)
             flags.add (stemFlag (s));
         return flags;
@@ -265,6 +292,8 @@ namespace
         request.stems = std::move (stems);
         if (options.has ("--cover"))
             request.cover = fileArg (options.value ("--cover"));
+        if (const auto analysisError = loadAnalysis (options, request.attachments); analysisError.isNotEmpty())
+            return failure (analysisError);
         request.output = fileArg (options.value ("--out"));
 
         const auto result = a3t::writeTrack (request);
@@ -274,7 +303,31 @@ namespace
         return exitOk;
     }
 
+    // --- add ------------------------------------------------------------------------------------
+
+    int add (const juce::StringArray& args)
+    {
+        const auto options = parseOptions (args, { "--waveform", "--features" }, {});
+        if (options.error.isNotEmpty() || options.positional.size() != 1)
+            return usageError (options.error.isNotEmpty() ? options.error : "add takes one FILE");
+        if (! options.has ("--waveform") && ! options.has ("--features"))
+            return usageError ("add needs --waveform, --features or both");
+
+        a3t::AnalysisAttachments analysis;
+        if (const auto error = loadAnalysis (options, analysis); error.isNotEmpty())
+            return failure (error);
+        const auto file = fileArg (options.positional[0]);
+        const auto result = a3t::addAttachments (file, analysis);
+        return result.ok ? exitOk : failure (result.error);
+    }
+
     // --- info -----------------------------------------------------------------------------------
+
+    juce::String pointerLine (const char* what, const std::optional<a3t::AttachmentRef>& pointer)
+    {
+        return juce::String (what) + ": "
+               + (pointer ? pointer->attachment + ", version " + juce::String (pointer->version) : juce::String ("none"));
+    }
 
     // Tells merged data from rig-overlaid data.
     juce::String sidecarLine (const a3t::OpenResult& opened)
@@ -303,7 +356,9 @@ namespace
                   << "tracks: " << opened.layout.audioTracks << "\n"
                   << "stems: " << opened.layout.stemCount() << "\n";
         if (opened.status == a3t::Status::ok)
-            std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n";
+            std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n"
+                      << pointerLine ("waveform", opened.data.analysis.waveform) << "\n"
+                      << pointerLine ("sections", opened.data.analysis.sections) << "\n";
         std::cout
                   << "rate: " << opened.layout.sampleRate << "\n"
                   << "frames: " << opened.layout.lengthFrames << "\n"
@@ -694,6 +749,7 @@ int main (int argc, char** argv)
     const auto command = args[0];
     args.remove (0);
     if (command == "build")  return build (args);
+    if (command == "add")    return add (args);
     if (command == "info")   return info (args);
     if (command == "verify") return verify (args);
     if (command == "merge")  return merge (args);

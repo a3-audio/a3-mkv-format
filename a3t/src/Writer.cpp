@@ -267,14 +267,18 @@ WriteResult writeTrack (const WriteRequest& request)
     if (copiesOriginal)
         if (const auto error = checkOriginalCopy (inputs.files[0], frames); error.isNotEmpty())
             return failure (error);
+    const auto rate = request.convert.keep ? inputs.reference()->info.sampleRate : request.convert.sampleRate;
+    const auto audioTracks = 1 + (int) request.stems.size();
+    if (const auto error = checkAnalysisFits (request.attachments, audioTracks, frames, rate); error.isNotEmpty())
+        return failure (error);
     std::vector<Attachment> attachments;
     if (const auto error = loadCover (request.cover, attachments); error.isNotEmpty())
         return failure (error);
+    putAnalysis (request.attachments, attachments);
 
     Sources sources;
     if (const auto error = openSources (inputs, request.convert, frames, sources); error.isNotEmpty())
         return failure (error);
-    const auto rate = request.convert.keep ? inputs.reference()->info.sampleRate : request.convert.sampleRate;
     const auto data = withFileFacts (request.data, inputs, request.convert, frames);
 
     const auto copiedCodec = copiesOriginal ? std::optional<juce::String> (inputs.files[0].info.codecName) : std::nullopt;

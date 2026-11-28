@@ -24,7 +24,7 @@ else()
 endif()
 
 # The reader: what a player needs to list, open and decode a file (and apply its sidecar).
-add_library(a3t-read STATIC src/Model.cpp src/Events.cpp src/Json.cpp src/Sidecar.cpp src/Derived.cpp src/Audio.cpp src/Reader.cpp)
+add_library(a3t-read STATIC src/Model.cpp src/Events.cpp src/Json.cpp src/Sidecar.cpp src/Derived.cpp src/Audio.cpp src/Reader.cpp src/Attachments.cpp)
 target_include_directories(a3t-read PUBLIC include)
 target_link_libraries(a3t-read PUBLIC ${A3T_JUCE} PkgConfig::LIBAV_READ)
 
@@ -36,7 +36,7 @@ if(A3T_LIBRARY_ONLY)
     return()
 endif()
 
-add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp)
+add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp tests/Attachments.cpp)
 target_link_libraries(a3t-tests PRIVATE a3t GTest::gtest_main)
 # The writer tests inspect the container through the internal libav helpers.
 target_include_directories(a3t-tests PRIVATE src)

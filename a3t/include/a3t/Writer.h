@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "a3t/Attachments.h"
 #include "a3t/Model.h"
 
 #include <juce_core/juce_core.h>
@@ -33,6 +34,7 @@ namespace a3t
         A3tData data;
         ConvertTarget convert;
         juce::File cover;   // optional: JPEG or PNG
+        AnalysisAttachments attachments;   // optional: waveform.bin and sections.bin; must fit the file (checkWaveform, ...)
         juce::File output;
     };
 
@@ -61,8 +63,16 @@ namespace a3t
     // data.revision is stored as given.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);
 
+    // Stores the given waveform.bin and/or sections.bin in an existing .a3mkv, replacing an attachment of the same name
+    // and keeping the rest; a3t.json gains the pointers and is otherwise unchanged (revision included, so the rig's
+    // sidecar still compares as before). Done as rewriteMetadata does it: the audio is copied packet for packet, and the
+    // same refusals apply. Refused, with the file untouched, when there is nothing to add or a blob does not fit the
+    // file (checkWaveform, checkSectionFeatures).
+    WriteResult addAttachments (const juce::File& a3mkv, const AnalysisAttachments&);
+
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
-    // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), and an a3t.json
-    // attachment that reads as status ok. ok, or the first fault found.
+    // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), an a3t.json
+    // attachment that reads as status ok, and waveform.bin / sections.bin, where present, decoding, fitting the file and
+    // pointed to by a3t.json (and no pointer without its attachment). ok, or the first fault found.
     WriteResult verifyTrack (const juce::File&);
 }

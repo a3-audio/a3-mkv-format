@@ -59,7 +59,13 @@ void setMeasuredFacts (AudioInfo&, const SourceInfo& info, juce::int64 frames);
 
 juce::String lossyCopyAdvice (const juce::String& codec, juce::int64 copiedFrames, juce::int64 stemFrames);
 
-// The sources (track 0 and its stems), a3t.json from `data`, the other attachments, and the tags and chapters derived from
+// The given analysis blobs as attachments, each replacing one of the same name in `attachments`.
+void putAnalysis (const AnalysisAttachments&, std::vector<Attachment>& attachments);
+
+// Whether the given analysis blobs fit a file of `audioTracks` tracks, `frames` long at `rate`: an error text, or empty.
+juce::String checkAnalysisFits (const AnalysisAttachments&, int audioTracks, juce::int64 frames, int rate);
+
+// The sources (track 0 and its stems), a3t.json from `data` (its analysis pointers set from `attachments`), the other attachments, and the tags and chapters derived from
 // `data`, into `temporary`; then the verification (every track `frames` long at `rate`, a3t.json exactly
 // as serialised) and the rename over `target`. `copiedCodec`: the original was packet-copied from that codec.
 // More than maxEvents events are refused before anything is written.

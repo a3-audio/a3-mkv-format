@@ -224,6 +224,24 @@ namespace a3t
             return l;
         }
 
+        juce::var attachmentRefToVar (const AttachmentRef& r)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("attachment", r.attachment);
+            o->setProperty ("version", r.version);
+            copyUnknown (*o, r.extra);
+            return makeObject (o);
+        }
+
+        AttachmentRef attachmentRefFromVar (const juce::var& v)
+        {
+            AttachmentRef r;
+            r.attachment = stringOr (v["attachment"]);
+            r.version = intOr (v["version"], 0);
+            r.extra = unknownKeys (v, { "attachment", "version" });
+            return r;
+        }
+
         juce::var analysisToVarImpl (const Analysis& a)
         {
             auto* o = new juce::DynamicObject();
@@ -235,6 +253,10 @@ namespace a3t
                 o->setProperty ("grid", gridToVar (*a.grid));
             if (a.loudness)
                 o->setProperty ("loudness", loudnessToVar (*a.loudness));
+            if (a.waveform)
+                o->setProperty ("waveform", attachmentRefToVar (*a.waveform));
+            if (a.sections)
+                o->setProperty ("sections", attachmentRefToVar (*a.sections));
             copyUnknown (*o, a.extra);
             return makeObject (o);
         }
@@ -250,7 +272,11 @@ namespace a3t
                 a.grid = gridFromVar (v["grid"]);
             if (v["loudness"].getDynamicObject() != nullptr)
                 a.loudness = loudnessFromVar (v["loudness"]);
-            a.extra = unknownKeys (v, { "bpm", "key", "grid", "loudness" });
+            if (v["waveform"].getDynamicObject() != nullptr)
+                a.waveform = attachmentRefFromVar (v["waveform"]);
+            if (v["sections"].getDynamicObject() != nullptr)
+                a.sections = attachmentRefFromVar (v["sections"]);
+            a.extra = unknownKeys (v, { "bpm", "key", "grid", "loudness", "waveform", "sections" });
             return a;
         }
 

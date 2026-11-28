@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Looking inside written .a3mkv files: streams, attachments, packets, decoded samples.
 #pragma once
+#include "a3t/Attachments.h"
 #include "a3t/Audio.h"
 #include "a3t/Json.h"
 #include "a3t/Model.h"
@@ -257,12 +258,53 @@ struct TrackFault
     juce::int64 frameDelta = 0;
 };
 
+// An extra attachment for a hand-built file; `pointer`: a3t.json points to it, as the writer makes it
+// do for waveform.bin and sections.bin (version 1).
+struct TestAttachment
+{
+    juce::String name;
+    juce::MemoryBlock bytes;
+    bool pointer = true;
+};
+
+// A waveform as the format wants it for a file of `tracks` audio tracks and `frames` at `rate`: one column per
+// started 1/columnsPerSecond, plus `columnDelta`; the peaks are a recognisable pattern.
+inline a3t::Waveform testWaveform (int tracks, int columnsPerSecond, juce::int64 frames, int rate, int columnDelta = 0)
+{
+    a3t::Waveform w;
+    w.tracks = tracks;
+    w.columnsPerSecond = columnsPerSecond;
+    const auto columns = (frames * columnsPerSecond + rate - 1) / rate + columnDelta;
+    for (int t = 0; t < tracks; ++t)
+        for (juce::int64 c = 0; c < columns; ++c)
+        {
+            w.peaks.push_back ((int8_t) -((c + t) % 128));
+            w.peaks.push_back ((int8_t) ((c * 3 + t) % 128));
+        }
+    return w;
+}
+
+// Section features of `frames` beats of `hopSeconds` from `startSeconds`, every value distinct.
+inline a3t::SectionFeatures testFeatures (int frames, double startSeconds = 0.05, double hopSeconds = 0.1)
+{
+    a3t::SectionFeatures f;
+    f.startSeconds = startSeconds;
+    f.hopSeconds = hopSeconds;
+    for (int i = 0; i < frames * a3t::sectionStems; ++i)
+    {
+        f.rms.push_back (0.01f * (float) (i + 1));
+        f.onsets.push_back ((float) (i % 5));
+    }
+    return f;
+}
+
 // A file of track 0 plus `stems` stems, muxed by hand (not by the writer) and named by position
 // (a3t::trackName). `silentOriginal`: track 0 is digital silence and a3t.json says source "none".
 // Track 0 is always a PCM copy, the stems FLAC, all `frames` long unless `fault` says otherwise.
 inline juce::File writeTestA3mkv (const juce::File& dir, int stems, bool silentOriginal = false,
                                   juce::int64 frames = 20000, const TrackFault& fault = {},
-                                  const juce::String& fileName = "tracks.a3mkv")
+                                  const juce::String& fileName = "tracks.a3mkv",
+                                  const std::vector<TestAttachment>& attachments = {})
 {
     constexpr int rate = 44100;
     const auto original = writeTestWav (dir, "t-original.wav", rate, 2, 16, frames, silentOriginal ? 0.0 : 440.0);
@@ -278,6 +320,15 @@ inline juce::File writeTestA3mkv (const juce::File& dir, int stems, bool silentO
     a3t::A3tData data;
     data.uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     data.track.audio.source = silentOriginal ? a3t::noOriginalSource : "original.wav";
+    for (const auto& a : attachments)
+    {
+        if (! a.pointer)
+            continue;
+        if (a.name == a3t::waveformAttachment)
+            data.analysis.waveform = a3t::AttachmentRef { a.name, a3t::waveformVersion, {} };
+        if (a.name == a3t::sectionsAttachment)
+            data.analysis.sections = a3t::AttachmentRef { a.name, a3t::sectionsVersion, {} };
+    }
     const auto json = a3t::serialise (data).toStdString();
     const auto out = dir.getChildFile (fileName);
     a3t::MkvMuxer muxer;
@@ -291,6 +342,8 @@ inline juce::File writeTestA3mkv (const juce::File& dir, int stems, bool silentO
         streams.push_back (muxer.addAudio (sources[i]->parameters(), sources[i]->timeBase(), name, isDefault));
     }
     EXPECT_TRUE (muxer.addAttachment ("a3t.json", "application/json", juce::MemoryBlock (json.data(), json.size())));
+    for (const auto& a : attachments)
+        EXPECT_TRUE (muxer.addAttachment (a.name, "application/octet-stream", a.bytes));
     EXPECT_TRUE (muxer.start());
     for (size_t i = 0; i < sources.size(); ++i)
     {

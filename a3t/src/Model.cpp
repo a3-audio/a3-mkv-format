@@ -84,6 +84,11 @@ namespace a3t
             return a.label == b.label && a.colour == b.colour && same (a.extra, b.extra);
         }
 
+        bool same (const AttachmentRef& a, const AttachmentRef& b)
+        {
+            return a.attachment == b.attachment && a.version == b.version && same (a.extra, b.extra);
+        }
+
         bool same (const Event& a, const Event& b) { return a == b; }
 
         template <typename T>
@@ -113,7 +118,8 @@ namespace a3t
         bool same (const Analysis& a, const Analysis& b)
         {
             return same (a.bpm, b.bpm) && same (a.key, b.key) && same (a.grid, b.grid)
-                && same (a.loudness, b.loudness) && same (a.extra, b.extra);
+                && same (a.loudness, b.loudness) && same (a.waveform, b.waveform) && same (a.sections, b.sections)
+                && same (a.extra, b.extra);
         }
     }
 

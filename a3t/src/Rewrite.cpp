@@ -88,30 +88,50 @@ namespace
     }
 }
 
+namespace
+{
+    // rewriteMetadata, with `analysis` put in place of attachments of the same name.
+    WriteResult rewrite (const juce::File& given, const A3tData& data, const AnalysisAttachments& analysis)
+    {
+        const auto a3mkv = resolvedTarget (given);
+        const auto existing = openTrack (a3mkv);
+        if (const auto error = checkRewritable (a3mkv, existing, data); error.isNotEmpty())
+            return failure ("cannot rewrite " + a3mkv.getFullPathName() + ": " + error);
+        std::vector<Attachment> attachments;
+        if (const auto error = readAttachments (a3mkv, attachments); error.isNotEmpty())
+            return failure (error);
+        const auto frames = countFrames (a3mkv, 0);
+        if (! frames)
+            return failure ("cannot count the frames of " + a3mkv.getFullPathName());
+
+        TemporaryFile temporary (a3mkv);
+        if (! temporary.exists())
+            return failure (cannotCreateTemporary (a3mkv));
+        Sources sources;
+        if (const auto error = openCopies (a3mkv, existing.layout.audioTracks, sources); error.isNotEmpty())
+            return failure (error);
+        const auto rate = sources[0]->parameters().sample_rate;
+        if (const auto error = checkAnalysisFits (analysis, existing.layout.audioTracks, *frames, rate); error.isNotEmpty())
+            return failure ("cannot add to " + a3mkv.getFullPathName() + ": " + error);
+        putAnalysis (analysis, attachments);
+        auto written = data;
+        if (const auto error = fileFacts (a3mkv, existing.data.track.audio, *frames, rate, written.track.audio);
+            error.isNotEmpty())
+            return failure (error);
+        return writeVerified (temporary, a3mkv, sources, written, attachments, *frames, rate, std::nullopt);
+    }
+}
+
 WriteResult rewriteMetadata (const juce::File& given, const A3tData& data)
 {
-    const auto a3mkv = resolvedTarget (given);
-    const auto existing = openTrack (a3mkv);
-    if (const auto error = checkRewritable (a3mkv, existing, data); error.isNotEmpty())
-        return failure ("cannot rewrite " + a3mkv.getFullPathName() + ": " + error);
-    std::vector<Attachment> attachments;
-    if (const auto error = readAttachments (a3mkv, attachments); error.isNotEmpty())
-        return failure (error);
-    const auto frames = countFrames (a3mkv, 0);
-    if (! frames)
-        return failure ("cannot count the frames of " + a3mkv.getFullPathName());
+    return rewrite (given, data, {});
+}
 
-    TemporaryFile temporary (a3mkv);
-    if (! temporary.exists())
-        return failure (cannotCreateTemporary (a3mkv));
-    Sources sources;
-    if (const auto error = openCopies (a3mkv, existing.layout.audioTracks, sources); error.isNotEmpty())
-        return failure (error);
-    const auto rate = sources[0]->parameters().sample_rate;
-    auto written = data;
-    if (const auto error = fileFacts (a3mkv, existing.data.track.audio, *frames, rate, written.track.audio);
-        error.isNotEmpty())
-        return failure (error);
-    return writeVerified (temporary, a3mkv, sources, written, attachments, *frames, rate, std::nullopt);
+WriteResult addAttachments (const juce::File& given, const AnalysisAttachments& analysis)
+{
+    if (analysis.empty())
+        return failure ("nothing to add to " + given.getFullPathName() + " (give a waveform, section features or both)");
+    const auto existing = openTrack (resolvedTarget (given));
+    return rewrite (given, existing.data, analysis);
 }
 }

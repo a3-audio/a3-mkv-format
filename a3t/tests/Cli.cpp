@@ -944,3 +944,99 @@ TEST (Cli, MergeTakeAllOnASilentOriginalFile)
     EXPECT_TRUE (infoHas (info, "original: none")) << info.out;
     EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
 }
+
+// ---- waveform and sections ----
+
+namespace
+{
+    // buildArgs' file: five tracks of 20000 frames at 48 kHz.
+    constexpr juce::int64 builtFrames = 20000;
+    constexpr int builtRate = 48000;
+
+    juce::File blobFile (const TempDir& t, const juce::String& name, const juce::MemoryBlock& bytes)
+    {
+        const auto f = t.dir.getChildFile (name);
+        f.replaceWithData (bytes.getData(), bytes.getSize());
+        return f;
+    }
+
+    juce::File waveformFile (const TempDir& t, int tracks = 5)
+    {
+        return blobFile (t, "waveform.bin", encodeWaveform (testWaveform (tracks, 150, builtFrames, builtRate)));
+    }
+
+    juce::File featuresFile (const TempDir& t)
+    {
+        return blobFile (t, "sections.bin", encodeSectionFeatures (testFeatures (3)));
+    }
+}
+
+TEST (Cli, BuildTakesWaveformAndFeatures)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    args.addArray ({ "--waveform", path (waveformFile (t)), "--features", path (featuresFile (t)) });
+    const auto b = run (t, args);
+    ASSERT_EQ (b.exitCode, 0) << b.err;
+    EXPECT_EQ (readWaveform (out), testWaveform (5, 150, builtFrames, builtRate));
+    EXPECT_EQ (readSectionFeatures (out), testFeatures (3));
+    const auto info = run (t, { "info", path (out) });
+    EXPECT_TRUE (info.out.contains ("\"attachment\": \"waveform.bin\"")) << info.out;
+    EXPECT_TRUE (info.out.contains ("waveform: waveform.bin, version 1")) << info.out;
+    EXPECT_TRUE (info.out.contains ("sections: sections.bin, version 1")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
+}
+
+TEST (Cli, BuildRefusesABlobThatIsNotOne)
+{
+    TempDir t;
+    const auto out = t.dir.getChildFile ("song.a3mkv");
+    auto args = buildArgs (t, out);
+    args.addArray ({ "--waveform", path (writeMeta (t, "{}")) });
+    const auto b = run (t, args);
+    EXPECT_EQ (b.exitCode, 2);
+    EXPECT_TRUE (b.err.contains ("waveform")) << b.err;
+    EXPECT_FALSE (out.exists());
+}
+
+TEST (Cli, AddAppendsWithoutTouchingTheAudio)
+{
+    TempDir t;
+    const auto file = built (t);
+    std::vector<std::vector<std::string>> packets;
+    for (int i = 0; i < 5; ++i)
+        packets.push_back (packetsOf (file, i, 100000));
+    const auto plain = run (t, { "info", path (file) });
+    EXPECT_TRUE (plain.out.contains ("waveform: none")) << plain.out;
+
+    const auto a = run (t, { "add", path (file), "--waveform", path (waveformFile (t)), "--features", path (featuresFile (t)) });
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    for (int i = 0; i < 5; ++i)
+        EXPECT_EQ (packetsOf (file, i, 100000), packets[(size_t) i]) << "track " << i;
+    const auto info = run (t, { "info", path (file) });
+    EXPECT_TRUE (info.out.contains ("waveform: waveform.bin, version 1")) << info.out;
+    EXPECT_TRUE (info.out.contains ("sections: sections.bin, version 1")) << info.out;
+    EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+}
+
+TEST (Cli, AddWithoutAnythingToAddIsAUsageError)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    EXPECT_EQ (run (t, { "add", path (file) }).exitCode, 1);
+    EXPECT_EQ (run (t, { "add", "--waveform", path (waveformFile (t)) }).exitCode, 1);
+    EXPECT_EQ (bytesOf (file), before);
+}
+
+TEST (Cli, AddOfAWaveformThatDoesNotFitFailsAndWritesNothing)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    const auto a = run (t, { "add", path (file), "--waveform", path (waveformFile (t, 3)) });
+    EXPECT_EQ (a.exitCode, 2);
+    EXPECT_TRUE (a.err.contains ("3 tracks")) << a.err;
+    EXPECT_EQ (bytesOf (file), before);
+}
