@@ -142,7 +142,9 @@ namespace
         {
             case a3t::Status::damaged: return "a3t.json is missing or unreadable";
             case a3t::Status::newer: return "the file was written by a newer a3t";
-            case a3t::Status::none: return "not a readable a3mkv file";
+            case a3t::Status::none:
+                return opened.error.isEmpty() ? juce::String ("not a readable a3mkv file")
+                                              : "not a readable a3mkv file: " + opened.error;
             case a3t::Status::ok: break;
         }
         return {};
@@ -482,6 +484,8 @@ namespace
         std::cout << "status: " << statusName (opened.status) << "\n"
                   << "tracks: " << opened.layout.audioTracks << "\n"
                   << "stems: " << opened.layout.stemCount() << "\n";
+        for (const auto& over : opened.overLimit)
+            std::cout << "over limit: " << over << " (the first entries read)\n";
         if (opened.status == a3t::Status::ok)
             std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n"
                       << pointerLine ("waveform", opened.data.analysis.waveform) << "\n"

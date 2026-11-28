@@ -23,13 +23,15 @@ namespace a3t
         Status status = Status::none;
         A3tData data;
         TrackLayout layout;
-        juce::String error;
+        juce::String error;           // none: why, when the file was refused for a limit; ok: why no sidecar was taken
+        juce::StringArray overLimit;  // ok: the lists a3t.json holds beyond the reader's caps (Loaded::overLimit)
         juce::File appliedSidecar;   // openTrackWithSidecar: the sidecar overlaid on data; none if no file
     };
 
     // ok: a3t.json read. damaged: the file has audio but a3t.json is missing or unparsable (the layout
     // is filled, so the original still plays). newer: a3t.json's major is above formatVersion.
-    // none: not a readable Matroska file with audio. Never throws; the file name is never parsed.
+    // none: not a readable Matroska file with audio, or one with an attachment above its cap (Limits.h; `error`
+    // names it, and nothing of the file was read into memory). Never throws; the file name is never parsed.
     // The length comes from a3t.json, so a normal file is not decoded; only a file without that
     // number is decoded once to count its frames.
     OpenResult openTrack (const juce::File&);

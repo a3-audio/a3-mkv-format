@@ -307,6 +307,29 @@ inline a3t::SectionFeatures testFeatures (int frames, double startSeconds = 0.05
     return f;
 }
 
+// One PCM track 0 and the given attachments as they are, in order, a3t.json too if it is among them: for files
+// the writer would refuse (a3t.json beyond a limit, an oversized blob).
+inline juce::File writeRawA3mkv (const juce::File& dir, const juce::String& fileName,
+                                 const std::vector<TestAttachment>& attachments)
+{
+    const auto wav = writeTestWav (dir, "raw.wav", 44100, 2, 16, 2000, 440.0);
+    const auto source = a3t::copyPackets (wav);
+    const auto out = dir.getChildFile (fileName);
+    a3t::MkvMuxer muxer;
+    EXPECT_TRUE (muxer.create (out));
+    const auto stream = muxer.addAudio (source->parameters(), source->timeBase(), a3t::trackName (0), true);
+    for (const auto& a : attachments)
+        EXPECT_TRUE (muxer.addAttachment (a.name, "application/octet-stream", a.bytes));
+    EXPECT_TRUE (muxer.start());
+    a3t::av::Packet packet (av_packet_alloc());
+    while (source->next (*packet))
+        EXPECT_TRUE (muxer.write (*packet, stream, source->timeBase()));
+    EXPECT_TRUE (muxer.finish());
+    return out;
+}
+
+inline juce::MemoryBlock blockOf (const std::string& text) { return { text.data(), text.size() }; }
+
 // A file of track 0 plus `stems` stems, muxed by hand (not by the writer) and named by position
 // (a3t::trackName). `silentOriginal`: track 0 is digital silence and a3t.json says source "none".
 // Track 0 is always a PCM copy, the stems FLAC, all `frames` long unless `fault` says otherwise.

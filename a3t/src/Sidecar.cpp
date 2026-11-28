@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "a3t/Sidecar.h"
 
+#include "a3t/Limits.h"
+
 namespace a3t
 {
     namespace
@@ -50,8 +52,10 @@ namespace a3t
 
         juce::var parseObject (const juce::File& file)
         {
+            if (file.getSize() > maxJsonBytes)
+                return {};
             const auto text = file.loadFileAsString();
-            if (nestsTooDeep (text))
+            if (jsonLimitProblem (text).isNotEmpty())
                 return {};
             juce::var v;
             if (juce::JSON::parse (text, v).failed() || v.getDynamicObject() == nullptr)

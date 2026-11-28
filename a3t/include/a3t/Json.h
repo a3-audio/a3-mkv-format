@@ -8,17 +8,25 @@
 namespace a3t
 {
     enum class Status { none, ok, damaged, newer };
-    struct Loaded { A3tData data; Status status = Status::none; };
+    struct Loaded
+    {
+        A3tData data;
+        Status status = Status::none;
+        // ok: each list that held more entries than the reader keeps ("track.tags has 300 entries; the cap is 256").
+        // The data holds the first entries up to the cap; verify and a rewrite refuse such a file.
+        juce::StringArray overLimit;
+    };
 
-    Loaded parse (const juce::String& json);          // never throws
+    // damaged without parsing for a text jsonLimitProblem (Limits.h) refuses. Never throws.
+    Loaded parse (const juce::String& json);
     juce::String serialise (const A3tData&);          // pretty-printed, stable key order
 
     // The "track" object alone; the sidecar overlay reuses these.
     juce::var trackToVar (const TrackInfo&);
     TrackInfo trackFromVar (const juce::var&);
 
-    // Sections of a3t.json, shared with the sidecar. *FromVar skips bad items;
-    // a void or non-array input gives an empty list.
+    // Sections of a3t.json, shared with the sidecar. *FromVar skips bad items and keeps at most the list's cap
+    // (maxCues, maxLoops, maxPhrases, maxEvents); a void or non-array input gives an empty list.
     juce::var cuesToVar (const std::vector<Cue>&);
     std::vector<Cue> cuesFromVar (const juce::var&);
     juce::var loopsToVar (const std::vector<Loop>&);

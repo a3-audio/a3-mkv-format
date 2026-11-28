@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Internal: RAII handles for libav objects and the two lookups every reader needs.
 #pragma once
+#include "a3t/Limits.h"
+
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
@@ -42,10 +44,17 @@ inline juce::String metadata (const AVDictionary* dictionary, const char* key)
     return entry != nullptr ? juce::String::fromUTF8 (entry->value) : juce::String();
 }
 
-// Opens a container and reads its stream info; empty on failure.
-inline Format openFormat (const juce::File& file)
+// Opens a container and reads its stream info; empty on failure. A Matroska file with an attachment (or metadata)
+// above its cap is not handed to libav at all, which would read all of it into memory: empty, and `refusal` says why.
+inline Format openFormat (const juce::File& file, juce::String* refusal = nullptr)
 {
     quietLogs();
+    if (const auto error = checkAttachmentSizes (file); error.isNotEmpty())
+    {
+        if (refusal != nullptr)
+            *refusal = error;
+        return {};
+    }
     AVFormatContext* context = nullptr;
     if (avformat_open_input (&context, file.getFullPathName().toRawUTF8(), nullptr, nullptr) < 0)
         return {};
@@ -68,7 +77,8 @@ inline int audioStreamIndex (const AVFormatContext& format, int track)
 }
 
 // The bytes of the first non-image attachment of that file name (libav hands an image out as a picture
-// stream, anything else as extradata); nothing if there is none.
+// stream, anything else as extradata); nothing if there is none, or if it is above its cap (which openFormat has
+// refused already, unless the container scan missed it).
 inline std::optional<juce::MemoryBlock> attachment (const AVFormatContext& format, const char* filename)
 {
     for (unsigned i = 0; i < format.nb_streams; ++i)
@@ -77,6 +87,8 @@ inline std::optional<juce::MemoryBlock> attachment (const AVFormatContext& forma
         if (stream.codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT || metadata (stream.metadata, "filename") != filename)
             continue;
         const auto& p = *stream.codecpar;
+        if ((juce::int64) p.extradata_size > attachmentCap (filename))
+            return std::nullopt;
         return juce::MemoryBlock (p.extradata, (size_t) std::max (p.extradata_size, 0));
     }
     return std::nullopt;

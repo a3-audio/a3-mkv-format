@@ -1,0 +1,694 @@
+// SPDX-FileCopyrightText: 2026 Raphael Eismann
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The limits a reader applies before it spends memory on a file: attachment sizes (checked in the container, before
+// libav copies anything), the shape of a3t.json before it is parsed, and the length of every list in it.
+#include "a3t/Limits.h"
+#include "a3t/Reader.h"
+#include "a3t/Sidecar.h"
+#include "a3t/Writer.h"
+#include "MkvScan.h"
+#include "TestAudio.h"
+#include "TestMkv.h"
+
+#include <gtest/gtest.h>
+
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+
+using namespace a3t;
+
+namespace
+{
+    constexpr const char* uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    // a3t.json of exactly `bytes` bytes: a valid v1 object whose comment takes up the rest.
+    std::string jsonOfSize (juce::int64 bytes)
+    {
+        const std::string head = std::string (R"({"version":1,"uuid":")") + uuid + R"(","track":{"comment":")";
+        const std::string tail = R"("}})";
+        const auto padding = (size_t) bytes - head.size() - tail.size();
+        return head + std::string (padding, 'x') + tail;
+    }
+
+    std::string jsonWithTags (int count, const std::string& value = "v")
+    {
+        std::string s = std::string (R"({"version":1,"uuid":")") + uuid + R"(","track":{"tags":[)";
+        for (int i = 0; i < count; ++i)
+            s += std::string (i ? "," : "") + R"({"name":"N","value":")" + value + R"("})";
+        return s + "]}}";
+    }
+
+    juce::File fileWithJson (const TempDir& t, const std::string& json, const juce::String& name = "hostile.a3mkv")
+    {
+        return writeRawA3mkv (t.dir, name, { { "a3t.json", blockOf (json), false } });
+    }
+
+    juce::MemoryBlock zeros (juce::int64 bytes)
+    {
+        juce::MemoryBlock block ((size_t) bytes, true);
+        return block;
+    }
+
+    // waveform.bin of one track with as many columns as `bytes` allows (header + 2 bytes a column).
+    juce::MemoryBlock waveformOfSize (juce::int64 bytes)
+    {
+        Waveform w;
+        w.tracks = 1;
+        w.columnsPerSecond = 150;
+        w.peaks.assign ((size_t) ((bytes - 16) / 2 * 2), 0);
+        return encodeWaveform (w);
+    }
+
+    double secondsSince (std::chrono::steady_clock::time_point start)
+    {
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+    }
+
+    // The CLI in a process of its own, with its peak memory: the VmHWM of its own address space, read while it is
+    // stopped at its exit (ptrace). ru_maxrss would not do: a child's count starts from what its parent had.
+    struct Measured
+    {
+        int exitCode = -1;
+        long peakKb = 0;
+        double seconds = 0.0;
+        juce::String out, err;
+    };
+
+    long vmHwmKb (pid_t pid)
+    {
+        const auto status = juce::File ("/proc/" + juce::String (pid) + "/status").loadFileAsString();
+        const auto line = status.fromFirstOccurrenceOf ("VmHWM:", false, false).upToFirstOccurrenceOf ("\n", false, false);
+        return line.trim().getLargeIntValue();
+    }
+
+    [[noreturn]] void execTraced (const std::string& outPath, const std::string& errPath, std::vector<char*>& argv)
+    {
+        const auto out = open (outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const auto err = open (errPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out < 0 || err < 0 || dup2 (out, 1) < 0 || dup2 (err, 2) < 0 || ptrace (PTRACE_TRACEME, 0, nullptr, nullptr) != 0)
+            _exit (127);
+        execv (argv[0], argv.data());
+        _exit (127);
+    }
+
+    // Runs the traced child to its end; the peak is taken at its exit stop.
+    void followToExit (pid_t pid, Measured& m)
+    {
+        int status = 0;
+        if (waitpid (pid, &status, 0) != pid || ! WIFSTOPPED (status))   // the stop at exec
+            return;
+        ptrace (PTRACE_SETOPTIONS, pid, nullptr, PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL);
+        ptrace (PTRACE_CONT, pid, nullptr, nullptr);
+        while (waitpid (pid, &status, 0) == pid)
+        {
+            if (WIFEXITED (status))
+            {
+                m.exitCode = WEXITSTATUS (status);
+                return;
+            }
+            if (WIFSIGNALED (status))
+                return;
+            const auto atExit = (status >> 8) == (SIGTRAP | (PTRACE_EVENT_EXIT << 8));
+            if (atExit)
+                m.peakKb = vmHwmKb (pid);
+            ptrace (PTRACE_CONT, pid, nullptr, atExit ? nullptr : (void*) (intptr_t) WSTOPSIG (status));
+        }
+    }
+
+    Measured runMeasured (const TempDir& t, const juce::StringArray& args)
+    {
+        const auto outFile = t.dir.getChildFile ("measured-out.txt"), errFile = t.dir.getChildFile ("measured-err.txt");
+        std::vector<std::string> strings { A3T_CLI_PATH };
+        for (const auto& a : args)
+            strings.push_back (a.toStdString());
+        std::vector<char*> argv;
+        for (auto& s : strings)
+            argv.push_back (s.data());
+        argv.push_back (nullptr);
+        const auto outPath = outFile.getFullPathName().toStdString(), errPath = errFile.getFullPathName().toStdString();
+
+        Measured m;
+        const auto start = std::chrono::steady_clock::now();
+        const auto pid = fork();
+        if (pid == 0)
+            execTraced (outPath, errPath, argv);
+        if (pid < 0)
+            return m;
+        followToExit (pid, m);
+        m.seconds = secondsSince (start);
+        m.out = outFile.loadFileAsString();
+        m.err = errFile.loadFileAsString();
+        return m;
+    }
+
+    // What `a3t info` takes for a small, normal file: the yardstick for the hostile ones.
+    long baselinePeakKb (const TempDir& t)
+    {
+        const auto normal = fileWithJson (t, jsonOfSize (2000), "normal.a3mkv");
+        const auto m = runMeasured (t, { "info", normal.getFullPathName() });
+        EXPECT_EQ (m.exitCode, 0) << m.err;
+        EXPECT_GT (m.peakKb, 0) << "the peak was not measured";
+        return m.peakKb;
+    }
+
+    constexpr long allowedGrowthKb = 24 * 1024;   // a refused file may cost a few MB, never its own size
+
+    void expectRefusedCheaply (const TempDir& t, const juce::File& file, const juce::String& attachment, juce::int64 size,
+                               juce::int64 cap)
+    {
+        const auto baseline = baselinePeakKb (t);
+        for (const auto* command : { "info", "verify" })
+        {
+            const auto m = runMeasured (t, { command, file.getFullPathName() });
+            EXPECT_EQ (m.exitCode, 2) << command << ": " << m.err;
+            EXPECT_TRUE (m.err.contains (attachment)) << m.err;
+            EXPECT_TRUE (m.err.contains (juce::String (size))) << m.err;
+            EXPECT_TRUE (m.err.contains (juce::String (cap))) << m.err;
+            EXPECT_GT (m.peakKb, 0) << "the peak was not measured";
+            EXPECT_LT (m.peakKb, baseline + allowedGrowthKb) << command << " peaked at " << m.peakKb << " KB";
+            EXPECT_LT (m.seconds, 5.0) << command;
+        }
+    }
+}
+
+// ---- the caps themselves ----
+
+// The arithmetic of the README, "Limits when reading".
+TEST (Limits, TheCapsCoverWhatTheFormatAllows)
+{
+    EXPECT_EQ (maxJsonBytes, 8 * 1024 * 1024);
+    EXPECT_GE (maxWaveformBytes, 16 + (juce::int64) (1 + numStems) * waveformBudgetColumnsPerSecond * longestTrackSeconds * 2);
+    EXPECT_EQ (maxSectionsBytes, 32 + (juce::int64) maxSectionFrames * 32);
+    EXPECT_GE (maxContainerMetadataBytes, maxJsonBytes + maxWaveformBytes + maxSectionsBytes);
+    EXPECT_EQ (attachmentCap ("a3t.json"), maxJsonBytes);
+    EXPECT_EQ (attachmentCap (waveformAttachment), maxWaveformBytes);
+    EXPECT_EQ (attachmentCap (sectionsAttachment), maxSectionsBytes);
+    EXPECT_EQ (attachmentCap ("cover.jpg"), maxOtherAttachmentBytes);
+    EXPECT_EQ (attachmentCap ("anything.else"), maxOtherAttachmentBytes);
+}
+
+// The largest a3t.json the writer can make within every list cap (worst-case escaping in the tags, every list full)
+// passes the reader's limits and reads back whole.
+TEST (Limits, TheLargestLegitimateJsonIsRead)
+{
+    A3tData d;
+    d.uuid = uuid;
+    const auto twoByteValue = juce::String::repeatedString (juce::String::fromUTF8 ("\xc3\xa4"), maxTagValueBytes / 2);
+    for (int i = 0; i < maxSourceTags; ++i)
+        d.track.tags.push_back ({ juce::String::repeatedString ("N", maxTagNameBytes), twoByteValue, {} });
+    for (int i = 0; i < maxMyTags; ++i)
+        d.track.myTags.add ("tag" + juce::String (i));
+    for (int i = 0; i < maxCues; ++i)
+        d.cues.push_back (i < 16 ? hotCue (i, i, "hot") : Cue { Cue::Kind::memory, -1, (double) i, "Rose", "memory", {} });
+    for (int i = 0; i < maxLoops; ++i)
+        d.loops.push_back ({ -1, (double) i, i + 0.5, "Rose", "loop", false, {} });
+    for (int i = 0; i < maxPhrases; ++i)
+        d.phrases.push_back ({ Phrase::Kind::up, Phrase::Mood::mid, (double) i, i + 1.0, "phrase", {} });
+    for (int i = 0; i < maxEvents; ++i)
+    {
+        Event e;
+        e.stem = i % numStems;
+        e.beat = i;
+        e.seed = 18446744073709551615ull;
+        d.events.push_back (e);
+    }
+    const auto text = serialise (d);
+    EXPECT_LT ((juce::int64) text.getNumBytesAsUTF8(), maxJsonBytes);
+    EXPECT_TRUE (jsonLimitProblem (text).isEmpty()) << jsonLimitProblem (text);
+    const auto r = parse (text);
+    ASSERT_EQ (r.status, Status::ok);
+    EXPECT_TRUE (r.overLimit.isEmpty()) << r.overLimit.joinIntoString ("; ");
+    EXPECT_EQ (r.data.track.tags.size(), (size_t) maxSourceTags);
+    EXPECT_EQ (r.data.phrases.size(), (size_t) maxPhrases);
+    EXPECT_TRUE (checkValues (r.data).isEmpty()) << checkValues (r.data);
+}
+
+TEST (Limits, TheTotalOfTheContainersMetadataIsCapped)
+{
+    ContainerSizes sizes;
+    sizes.attachments = { { "a3t.json", 1000 }, { "notes.txt", maxOtherAttachmentBytes } };
+    sizes.metadataBytes = maxContainerMetadataBytes;
+    EXPECT_TRUE (checkContainerSizes (sizes).isEmpty()) << checkContainerSizes (sizes);
+    sizes.metadataBytes = maxContainerMetadataBytes + 1;
+    const auto error = checkContainerSizes (sizes);
+    EXPECT_TRUE (error.contains (juce::String (maxContainerMetadataBytes + 1))) << error;
+    EXPECT_TRUE (error.contains (juce::String (maxContainerMetadataBytes))) << error;
+}
+
+// ---- a3t.json before it is parsed ----
+
+TEST (Limits, JsonAboveTheCapIsNotParsed)
+{
+    EXPECT_EQ (parse (juce::String (jsonOfSize (maxJsonBytes))).status, Status::ok);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ (parse (juce::String (jsonOfSize (maxJsonBytes + 1))).status, Status::damaged);
+    EXPECT_LT (secondsSince (start), 1.0);
+}
+
+// Within the byte cap, JUCE's parser still spends memory per value and time per distinct key (its global string
+// pool inserts in sorted order): 8 MiB of distinct keys took minutes. These shapes are refused before parsing.
+TEST (Limits, JsonOfAHostileShapeIsNotParsed)
+{
+    std::string manyValues = R"({"version":1,"x":[)";
+    for (int i = 0; i <= maxJsonSeparators; ++i)
+        manyValues += i ? ",0" : "0";
+    manyValues += "]}";
+
+    std::string manyDistinctKeys = R"({"version":1,"x":[)";
+    for (int i = 0; i <= maxJsonDistinctKeys; ++i)
+        manyDistinctKeys += std::string (i ? "," : "") + "{\"k" + std::to_string (i) + "\":0}";
+    manyDistinctKeys += "]}";
+
+    std::string manyKeysInOneObject = R"({"version":1,"x":{)";
+    for (int i = 0; i <= maxJsonObjectKeys; ++i)
+        manyKeysInOneObject += std::string (i ? "," : "") + "\"k\":0";
+    manyKeysInOneObject += "}}";
+
+    for (const auto* text : { &manyValues, &manyDistinctKeys, &manyKeysInOneObject })
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const juce::String json (*text);
+        EXPECT_FALSE (jsonLimitProblem (json).isEmpty());
+        EXPECT_EQ (parse (json).status, Status::damaged);
+        EXPECT_LT (secondsSince (start), 1.0);
+    }
+    // Keys and separators inside strings are text, not structure.
+    const auto inString = R"({"version":1,"track":{"comment":")" + std::string (2 * (size_t) maxJsonSeparators, ',') + R"("}})";
+    EXPECT_TRUE (jsonLimitProblem (juce::String (inString)).isEmpty());
+    EXPECT_EQ (parse (juce::String (inString)).status, Status::ok);
+}
+
+TEST (Limits, ASidecarAboveTheCapIsDamaged)
+{
+    TempDir t;
+    const auto file = t.dir.getChildFile ("x.a3events.json");
+    std::string text = R"({"version":2,"based_on":{"uuid":")" + std::string (uuid) + R"(","revision":1},"x":")";
+    text += std::string ((size_t) maxJsonBytes, 'x') + "\"}";
+    ASSERT_TRUE (file.replaceWithData (text.data(), text.size()));
+    EXPECT_EQ (loadSidecar (file).status, Status::damaged);
+}
+
+// ---- every list, capped at read time ----
+
+namespace
+{
+    // a3t.json with `count` entries in one list, given as the JSON of one entry and where the list sits.
+    std::string jsonWithList (const std::string& where, const std::string& entry, int count)
+    {
+        std::string list = "[";
+        for (int i = 0; i < count; ++i)
+            list += (i ? "," : "") + entry;
+        list += "]";
+        const std::string head = std::string (R"({"version":1,"uuid":")") + uuid + "\"";
+        if (where == "track.tags" || where == "track.myTags")
+            return head + R"(,"track":{")" + where.substr (6) + "\":" + list + "}}";
+        return head + ",\"" + where + "\":" + list + "}";
+    }
+
+    struct ListCase
+    {
+        std::string where, entry;
+        int cap;
+        std::function<size_t (const A3tData&)> kept;
+    };
+
+    std::vector<ListCase> listCases()
+    {
+        return {
+            { "track.tags", R"({"name":"N","value":"v"})", maxSourceTags, [] (const A3tData& d) { return d.track.tags.size(); } },
+            { "track.myTags", R"("t")", maxMyTags, [] (const A3tData& d) { return (size_t) d.track.myTags.size(); } },
+            { "cues", R"({"kind":"memory","time":1})", maxCues, [] (const A3tData& d) { return d.cues.size(); } },
+            { "loops", R"({"in":1,"out":2})", maxLoops, [] (const A3tData& d) { return d.loops.size(); } },
+            { "phrases", R"({"kind":"up","mood":"mid","start":0,"end":1})", maxPhrases, [] (const A3tData& d) { return d.phrases.size(); } },
+            { "events", R"({"type":"resetpos","stem":0,"beat":1,"origin":"hand"})", maxEvents, [] (const A3tData& d) { return d.events.size(); } },
+        };
+    }
+}
+
+TEST (Limits, EveryListIsCappedAtReadTimeAndTheOverflowReported)
+{
+    for (const auto& c : listCases())
+    {
+        const auto atCap = parse (juce::String (jsonWithList (c.where, c.entry, c.cap)));
+        ASSERT_EQ (atCap.status, Status::ok) << c.where;
+        EXPECT_EQ (c.kept (atCap.data), (size_t) c.cap) << c.where;
+        EXPECT_TRUE (atCap.overLimit.isEmpty()) << c.where << ": " << atCap.overLimit.joinIntoString ("; ");
+
+        const auto over = parse (juce::String (jsonWithList (c.where, c.entry, c.cap + 1)));
+        ASSERT_EQ (over.status, Status::ok) << c.where;   // readers tolerate: the first `cap` entries are read
+        EXPECT_EQ (c.kept (over.data), (size_t) c.cap) << c.where;
+        ASSERT_EQ (over.overLimit.size(), 1) << c.where;
+        EXPECT_TRUE (over.overLimit[0].contains (juce::String (c.where))) << over.overLimit[0];
+        EXPECT_TRUE (over.overLimit[0].contains (juce::String (c.cap + 1))) << over.overLimit[0];
+        EXPECT_TRUE (over.overLimit[0].contains (juce::String (c.cap))) << over.overLimit[0];
+    }
+}
+
+// 50000 tags fit the byte cap and the structure counts; the reader takes 256 of them, at once. Twice as many break
+// the separator count and are not parsed at all.
+TEST (Limits, AHugeTagListWithinTheByteCapIsCutQuickly)
+{
+    EXPECT_EQ (parse (juce::String (jsonWithTags (100000))).status, Status::damaged);
+    const auto text = jsonWithTags (50000);
+    ASSERT_LT ((juce::int64) text.size(), maxJsonBytes);
+    const auto start = std::chrono::steady_clock::now();
+    const auto r = parse (juce::String (text));
+    EXPECT_LT (secondsSince (start), 2.0);
+    ASSERT_EQ (r.status, Status::ok);
+    EXPECT_EQ (r.data.track.tags.size(), (size_t) maxSourceTags);
+    EXPECT_EQ (r.overLimit.size(), 1);
+}
+
+TEST (Limits, TheWriterRefusesListsAReaderWouldCut)
+{
+    A3tData d;
+    d.uuid = uuid;
+    d.cues.assign ((size_t) maxCues + 1, Cue { Cue::Kind::memory, -1, 1.0, {}, {}, {} });
+    EXPECT_TRUE (checkValues (d).contains (juce::String (maxCues + 1) + " cues")) << checkValues (d);
+    d.cues.clear();
+    d.phrases.assign ((size_t) maxPhrases + 1, Phrase {});
+    EXPECT_TRUE (checkValues (d).contains ("phrases")) << checkValues (d);
+    d.phrases.clear();
+    d.loops.assign ((size_t) maxLoops + 1, Loop {});
+    EXPECT_TRUE (checkValues (d).contains ("loops")) << checkValues (d);
+    d.loops.clear();
+    for (int i = 0; i <= maxMyTags; ++i)
+        d.track.myTags.add ("t");
+    EXPECT_TRUE (checkValues (d).contains ("track.myTags")) << checkValues (d);
+}
+
+// ---- files: the gate before libav ----
+
+TEST (Limits, AnA3tJsonAboveTheCapIsRefusedBeforeItIsRead)
+{
+    TempDir t;
+    const auto file = fileWithJson (t, jsonOfSize (maxJsonBytes + 1));
+    const auto opened = openTrack (file);
+    EXPECT_EQ (opened.status, Status::none);
+    EXPECT_TRUE (opened.error.contains ("a3t.json")) << opened.error;
+    EXPECT_TRUE (opened.error.contains (juce::String (maxJsonBytes + 1))) << opened.error;
+    EXPECT_TRUE (opened.error.contains (juce::String (maxJsonBytes))) << opened.error;
+    EXPECT_EQ (TrackDecoder::open (file, 0), nullptr);
+    EXPECT_FALSE (verifyTrack (file).ok);
+    EXPECT_TRUE (verifyTrack (file).error.contains ("a3t.json")) << verifyTrack (file).error;
+    expectRefusedCheaply (t, file, "a3t.json", maxJsonBytes + 1, maxJsonBytes);
+}
+
+// The issue's case: 10^6 tag entries (about 25 MB of a3t.json) once cost 620 MB at load.
+TEST (Limits, AMillionTagsAreRefusedWithBoundedMemory)
+{
+    TempDir t;
+    const auto json = jsonWithTags (1000000);
+    const auto file = fileWithJson (t, json);
+    expectRefusedCheaply (t, file, "a3t.json", (juce::int64) json.size(), maxJsonBytes);
+}
+
+// One 100 MB tag value: a real 100 MB file, so only on request.
+TEST (Limits, AHundredMegabyteTagValueIsRefusedWithBoundedMemory)
+{
+    if (std::getenv ("A3T_HOSTILE") == nullptr)
+        GTEST_SKIP() << "set A3T_HOSTILE=1 for the 100 MB file";
+    TempDir t;
+    const auto json = jsonWithTags (1, std::string (100 * 1000 * 1000, 'v'));
+    const auto file = fileWithJson (t, json);
+    expectRefusedCheaply (t, file, "a3t.json", (juce::int64) json.size(), maxJsonBytes);
+}
+
+TEST (Limits, AnA3tJsonAtNinetyPercentOfTheCapReads)
+{
+    TempDir t;
+    const auto file = fileWithJson (t, jsonOfSize (maxJsonBytes * 9 / 10));
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    EXPECT_EQ (opened.data.uuid, uuid);
+    EXPECT_EQ (opened.layout.audioTracks, 1);
+}
+
+TEST (Limits, AWaveformAboveTheCapRefusesTheFile)
+{
+    TempDir t;
+    const auto json = jsonOfSize (2000);
+    const auto file = writeRawA3mkv (t.dir, "wave.a3mkv", { { "a3t.json", blockOf (json), false },
+                                                            { waveformAttachment, zeros (maxWaveformBytes + 1), false } });
+    EXPECT_FALSE (readWaveform (file).has_value());
+    const auto opened = openTrack (file);
+    EXPECT_EQ (opened.status, Status::none);
+    EXPECT_TRUE (opened.error.contains (waveformAttachment)) << opened.error;
+    expectRefusedCheaply (t, file, waveformAttachment, maxWaveformBytes + 1, maxWaveformBytes);
+}
+
+TEST (Limits, AWaveformAtNinetyPercentOfTheCapReads)
+{
+    TempDir t;
+    const auto blob = waveformOfSize (maxWaveformBytes * 9 / 10);
+    const auto file = writeRawA3mkv (t.dir, "wave.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                            { waveformAttachment, blob, false } });
+    const auto waveform = readWaveform (file);
+    ASSERT_TRUE (waveform.has_value());
+    EXPECT_EQ ((size_t) waveform->columns(), (blob.getSize() - 16) / 2);
+    EXPECT_EQ (openTrack (file).status, Status::ok);
+}
+
+TEST (Limits, SectionsAtTheFormatsMaximumReadAndOneByteMoreIsRefused)
+{
+    TempDir t;
+    const auto full = encodeSectionFeatures (testFeatures (maxSectionFrames, 0.0, 0.01));
+    ASSERT_EQ ((juce::int64) full.getSize(), maxSectionsBytes);
+    const auto file = writeRawA3mkv (t.dir, "sections.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                                { sectionsAttachment, full, false } });
+    const auto features = readSectionFeatures (file);
+    ASSERT_TRUE (features.has_value());
+    EXPECT_EQ (features->frames(), maxSectionFrames);
+
+    const auto over = writeRawA3mkv (t.dir, "over.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                            { sectionsAttachment, zeros (maxSectionsBytes + 1), false } });
+    EXPECT_FALSE (readSectionFeatures (over).has_value());
+    EXPECT_EQ (openTrack (over).status, Status::none);
+}
+
+TEST (Limits, AnyOtherAttachmentAboveItsCapRefusesTheFile)
+{
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "other.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                             { "notes.txt", zeros (maxOtherAttachmentBytes + 1), false } });
+    const auto opened = openTrack (file);
+    EXPECT_EQ (opened.status, Status::none);
+    EXPECT_TRUE (opened.error.contains ("notes.txt")) << opened.error;
+    EXPECT_TRUE (opened.error.contains (juce::String (maxOtherAttachmentBytes))) << opened.error;
+}
+
+// A header that claims more than the attachment holds allocates nothing: the size is checked against the bytes first.
+TEST (Limits, ABlobHeaderClaimingMoreThanItHoldsIsRefusedBeforeAllocating)
+{
+    juce::MemoryBlock waveform;
+    waveform.append ("A3WF", 4);
+    const unsigned char header[] = { 1, 0, 1, 0, 150, 0, 0, 0, 0, 0, 0, 0x80 };   // 1 track, 150 cps, 2^31 columns
+    waveform.append (header, sizeof (header));
+    waveform.append ("\0\0\0\0", 4);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE (decodeWaveform (waveform).has_value());
+
+    juce::MemoryBlock sections;
+    sections.append ("A3SF", 4);
+    const unsigned char sectionsHeader[] = { 1, 0, 4, 0, 0x20, 0xbf, 0x02, 0, 0, 0, 0, 0 };   // 180000 frames
+    sections.append (sectionsHeader, sizeof (sectionsHeader));
+    sections.append (std::string (16, '\0').data(), 16);
+    EXPECT_FALSE (decodeSectionFeatures (sections).has_value());
+    EXPECT_LT (secondsSince (start), 0.1);
+
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "claims.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                              { waveformAttachment, waveform, false } });
+    EXPECT_FALSE (readWaveform (file).has_value());
+    EXPECT_EQ (openTrack (file).status, Status::ok);
+}
+
+// ---- files: lists beyond their caps ----
+
+TEST (Limits, AFileWithAnOverlongListOpensButVerifyAndARewriteRefuseIt)
+{
+    TempDir t;
+    const auto file = fileWithJson (t, jsonWithTags (maxSourceTags + 1), "tags.a3mkv");
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok);
+    EXPECT_EQ (opened.data.track.tags.size(), (size_t) maxSourceTags);
+    ASSERT_EQ (opened.overLimit.size(), 1);
+
+    const auto verified = verifyTrack (file);
+    EXPECT_FALSE (verified.ok);
+    EXPECT_TRUE (verified.error.contains ("track.tags")) << verified.error;
+
+    const auto before = bytesOf (file);
+    const auto rewritten = rewriteMetadata (file, opened.data);
+    EXPECT_FALSE (rewritten.ok);
+    EXPECT_TRUE (rewritten.error.contains ("track.tags")) << rewritten.error;
+    EXPECT_EQ (bytesOf (file), before);
+
+    const auto info = runMeasured (t, { "info", file.getFullPathName() });
+    EXPECT_EQ (info.exitCode, 0) << info.err;
+    EXPECT_TRUE (info.out.contains ("over limit: track.tags")) << info.out;
+    const auto verify = runMeasured (t, { "verify", file.getFullPathName() });
+    EXPECT_EQ (verify.exitCode, 2);
+    EXPECT_TRUE (verify.err.contains ("track.tags")) << verify.err;
+}
+
+// ---- the writer stays within what a reader takes ----
+
+TEST (Limits, TheWriterRefusesAnAttachmentAboveItsCap)
+{
+    TempDir t;
+    WriteRequest r;
+    r.original = writeTestWav (t.dir, "original.wav", 44100, 2, 16, 4000, 440.0);
+    r.stems = { writeTestWav (t.dir, "stem.wav", 44100, 2, 16, 4000, 220.0) };
+    r.data.uuid = uuid;
+    r.output = t.dir.getChildFile ("out.a3mkv");
+
+    auto cover = zeros (maxOtherAttachmentBytes + 1);
+    cover.copyFrom (tinyPng, 0, sizeof (tinyPng));
+    r.cover = t.dir.getChildFile ("cover.png");
+    ASSERT_TRUE (r.cover.replaceWithData (cover.getData(), cover.getSize()));
+    auto result = writeTrack (r);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("cover.png")) << result.error;
+    EXPECT_FALSE (r.output.exists());
+
+    r.cover = juce::File();
+    r.data.track.comment = juce::String::repeatedString ("x", (int) maxJsonBytes);
+    result = writeTrack (r);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("a3t.json")) << result.error;
+    EXPECT_FALSE (r.output.exists());
+    EXPECT_TRUE (noTemporaryIn (t.dir));
+}
+
+// ---- the container scan, on hand-made Matroska ----
+
+namespace
+{
+    // EBML by hand: an element is its ID bytes, an 8-byte size, the payload.
+    std::string header (std::initializer_list<unsigned char> id, juce::uint64 size)
+    {
+        std::string out (id.begin(), id.end());
+        out += (char) 0x01;
+        for (int i = 6; i >= 0; --i)
+            out += (char) ((size >> (8 * i)) & 0xff);
+        return out;
+    }
+
+    std::string element (std::initializer_list<unsigned char> id, const std::string& payload)
+    {
+        return header (id, payload.size()) + payload;
+    }
+
+    std::string unknownSize (std::initializer_list<unsigned char> id)
+    {
+        std::string out (id.begin(), id.end());
+        return out + "\x01\xff\xff\xff\xff\xff\xff\xff";
+    }
+
+    std::string attachedFile (const std::string& name, size_t dataBytes)
+    {
+        return element ({ 0x61, 0xa7 }, element ({ 0x46, 0x6e }, name) + element ({ 0x46, 0x5c }, std::string (dataBytes, 'd')));
+    }
+
+    std::string attachments (const std::string& files) { return element ({ 0x19, 0x41, 0xa4, 0x69 }, files); }
+
+    std::string ebmlHeader() { return element ({ 0x1a, 0x45, 0xdf, 0xa3 }, element ({ 0x42, 0x82 }, "matroska")); }
+
+    std::string seekTo (std::initializer_list<unsigned char> id, juce::uint64 position)
+    {
+        std::string pos;
+        for (int i = 7; i >= 0; --i)
+            pos += (char) ((position >> (8 * i)) & 0xff);
+        return element ({ 0x4d, 0xbb }, element ({ 0x53, 0xab }, std::string (id.begin(), id.end())) + element ({ 0x53, 0xac }, pos));
+    }
+
+    juce::File written (const TempDir& t, const std::string& bytes)
+    {
+        const auto file = t.dir.getChildFile ("hand.mkv");
+        EXPECT_TRUE (file.replaceWithData (bytes.data(), bytes.size()));
+        return file;
+    }
+
+    juce::int64 sizeOf (const ContainerSizes& sizes, const juce::String& name)
+    {
+        for (const auto& [filename, bytes] : sizes.attachments)
+            if (filename == name)
+                return bytes;
+        return -1;
+    }
+}
+
+TEST (Limits, TheScanFindsAttachmentsInAFileTheMuxerWrote)
+{
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "scan.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false },
+                                                            { "notes.txt", zeros (12345), false } });
+    const auto sizes = scanContainer (file);
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), 2000);
+    EXPECT_EQ (sizeOf (*sizes, "notes.txt"), 12345);
+    EXPECT_GE (sizes->metadataBytes, 2000 + 12345);
+    EXPECT_FALSE (scanContainer (writeTestWav (t.dir, "plain.wav", 44100, 2, 16, 100, 440.0)).has_value());
+}
+
+// libav follows a SeekHead to an Attachments element wherever it points, here into the payload of a Void that a
+// linear walk skips; the scan follows it too.
+TEST (Limits, TheScanFollowsTheSeekHead)
+{
+    TempDir t;
+    const auto hidden = attachments (attachedFile ("a3t.json", 300));
+    const std::string seekHeadFor0 = element ({ 0x11, 0x4d, 0x9b, 0x74 }, seekTo ({ 0x19, 0x41, 0xa4, 0x69 }, 0));
+    // The Void starts right after the SeekHead; its payload (the hidden element) after the Void's 9-byte header.
+    const auto voidAt = seekHeadFor0.size();
+    const std::string seekHead = element ({ 0x11, 0x4d, 0x9b, 0x74 }, seekTo ({ 0x19, 0x41, 0xa4, 0x69 }, voidAt + 9));
+    ASSERT_EQ (seekHead.size(), seekHeadFor0.size());
+    const auto segment = seekHead + element ({ 0xec }, hidden);
+    const auto file = written (t, ebmlHeader() + element ({ 0x18, 0x53, 0x80, 0x67 }, segment));
+    const auto sizes = scanContainer (file);
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), 300);
+}
+
+// A cluster of unknown size is walked child by child; an Attachments element after it is found.
+TEST (Limits, TheScanWalksAClusterOfUnknownSize)
+{
+    TempDir t;
+    const auto cluster = unknownSize ({ 0x1f, 0x43, 0xb6, 0x75 }) + element ({ 0xe7 }, std::string (1, '\0')) + element ({ 0xa3 }, std::string (50, 'a'));
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + cluster + attachments (attachedFile ("waveform.bin", 777));
+    const auto sizes = scanContainer (written (t, ebmlHeader() + segment));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "waveform.bin"), 777);
+}
+
+// libav resynchronises on the next top-level ID after damage; so does the scan.
+TEST (Limits, TheScanResynchronisesAfterGarbage)
+{
+    TempDir t;
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + std::string ("\xff\xff\x00\x00garbage", 11)
+                         + attachments (attachedFile ("a3t.json", 4242));
+    const auto sizes = scanContainer (written (t, ebmlHeader() + segment));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), 4242);
+}
+
+// The size counts as declared, whether or not the file holds that many bytes: libav allocates what is declared.
+TEST (Limits, TheScanTakesTheDeclaredSize)
+{
+    TempDir t;
+    constexpr juce::uint64 gib = (juce::uint64) 1 << 30;
+    const auto name = element ({ 0x46, 0x6e }, "a3t.json");
+    const auto bytes = ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 })
+                       + header ({ 0x19, 0x41, 0xa4, 0x69 }, gib + 100) + header ({ 0x61, 0xa7 }, gib + 50) + name
+                       + header ({ 0x46, 0x5c }, gib) + "only a few bytes";
+    const auto sizes = scanContainer (written (t, bytes));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "a3t.json"), (juce::int64) gib);
+    EXPECT_FALSE (checkContainerSizes (*sizes).isEmpty());
+}

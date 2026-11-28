@@ -340,6 +340,26 @@ namespace
         return checkAnalysis (*format, data.analysis, audioTracks, frames);
     }
 
+    juce::String notReadable (const juce::File& file, const juce::String& refusal)
+    {
+        return "not a readable Matroska file: " + file.getFullPathName() + (refusal.isEmpty() ? juce::String() : " (" + refusal + ")");
+    }
+
+    // What a reader takes: a3t.json, every attachment and their total within their caps (Limits.h).
+    juce::String checkWrittenSizes (const A3tData& data, const std::vector<Attachment>& attachments)
+    {
+        const auto json = serialise (data);
+        if (const auto error = jsonLimitProblem (json); error.isNotEmpty())
+            return "a3t.json: " + error;
+        ContainerSizes sizes;
+        sizes.attachments.emplace_back ("a3t.json", (juce::int64) json.getNumBytesAsUTF8());
+        for (const auto& a : attachments)
+            sizes.attachments.emplace_back (a.filename, (juce::int64) a.bytes.getSize());
+        for (const auto& [name, bytes] : sizes.attachments)
+            sizes.metadataBytes += bytes;
+        return checkContainerSizes (sizes);
+    }
+
     juce::String checkStoredJson (const AVStream* stream, A3tData& data)
     {
         if (stream == nullptr)
@@ -349,7 +369,7 @@ namespace
         data = loaded.data;
         switch (loaded.status)
         {
-            case Status::ok:    return {};
+            case Status::ok:    return loaded.overLimit.isEmpty() ? juce::String() : "a3t.json: " + loaded.overLimit[0];
             case Status::newer: return "a3t.json is from a newer version of the format";
             default:            return "a3t.json does not parse";
         }
@@ -358,9 +378,10 @@ namespace
 
 juce::String checkAudioStreams (const juce::File& file)
 {
-    const auto format = av::openFormat (file);
+    juce::String refusal;
+    const auto format = av::openFormat (file, &refusal);
     if (format == nullptr)
-        return "not a readable Matroska file: " + file.getFullPathName();
+        return notReadable (file, refusal);
     const AVStream* json = nullptr;
     int audioTracks = 0;
     return checkStreams (*format, json, audioTracks);
@@ -368,9 +389,10 @@ juce::String checkAudioStreams (const juce::File& file)
 
 WriteResult verifyExisting (const juce::File& file)
 {
-    const auto format = av::openFormat (file);
+    juce::String refusal;
+    const auto format = av::openFormat (file, &refusal);
     if (format == nullptr)
-        return failure ("not a readable Matroska file: " + file.getFullPathName());
+        return failure (notReadable (file, refusal));
     const AVStream* json = nullptr;
     int audioTracks = 0;
     if (const auto error = checkStreams (*format, json, audioTracks); error.isNotEmpty())
@@ -417,6 +439,8 @@ WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, S
     if (data.events.size() > (size_t) maxEvents)
         return failure (juce::String ((juce::int64) data.events.size()) + " events; the cap is " + juce::String (maxEvents));
     if (const auto error = checkValues (data); error.isNotEmpty())
+        return failure (error);
+    if (const auto error = checkWrittenSizes (data, attachments); error.isNotEmpty())
         return failure (error);
     if (const auto error = writeFile (temporary.path(), sources, data, attachments, (double) frames / rate);
         error.isNotEmpty())

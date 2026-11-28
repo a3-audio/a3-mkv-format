@@ -346,11 +346,27 @@ namespace a3t
         t.trackExtra = rest->getProperties().isEmpty() ? juce::var() : juce::var (rest.release());
     }
 
+    juce::String checkListSizes (const A3tData& d)
+    {
+        const auto over = [] (size_t count, int cap, const juce::String& what) {
+            return count > (size_t) cap ? juce::String ((juce::int64) count) + " " + what + "; the cap is " + juce::String (cap)
+                                        : juce::String();
+        };
+        for (const auto& error : { over (d.cues.size(), maxCues, "cues"), over (d.loops.size(), maxLoops, "loops"),
+                                   over (d.phrases.size(), maxPhrases, "phrases"), over (d.events.size(), maxEvents, "events"),
+                                   over ((size_t) d.track.myTags.size(), maxMyTags, "entries in track.myTags") })
+            if (error.isNotEmpty())
+                return error;
+        return {};
+    }
+
     juce::String checkValues (const A3tData& d)
     {
         if (const auto error = checkProvenance (d); error.isNotEmpty())
             return error;
-        return checkTags (d.track);
+        if (const auto error = checkTags (d.track); error.isNotEmpty())
+            return error;
+        return checkListSizes (d);
     }
 
     juce::int64 lengthFramesAt (const AudioInfo& audio, int sampleRate)

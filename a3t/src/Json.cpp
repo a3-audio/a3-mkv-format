@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "a3t/Json.h"
 
+#include "a3t/Limits.h"
+
 #include <algorithm>
 #include <cmath>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 
 namespace a3t
 {
@@ -123,7 +128,7 @@ namespace a3t
             juce::StringArray tags;
             if (auto* arr = v.getArray())
                 for (const auto& t : *arr)
-                    if (t.isString())
+                    if (t.isString() && tags.size() < maxMyTags)
                         tags.add (t.toString());
             return tags;
         }
@@ -152,8 +157,9 @@ namespace a3t
             if (arr == nullptr)
                 return std::nullopt;
             std::vector<SourceTag> tags;
-            for (const auto& entry : *arr)
+            for (int i = 0; i < std::min (arr->size(), maxSourceTags); ++i)
             {
+                const auto& entry = arr->getReference (i);
                 if (entry.getDynamicObject() == nullptr || ! entry["name"].isString() || ! entry["value"].isString())
                     return std::nullopt;
                 tags.push_back ({ entry["name"].toString(), entry["value"].toString(), unknownKeys (entry, { "name", "value" }) });
@@ -504,9 +510,59 @@ namespace a3t
             return out;
         }
 
+        // The structure of a JSON text, counted byte by byte outside strings (the characters that matter are ASCII,
+        // so UTF-8 needs no decoding): the first limit it breaks, or empty.
+        juce::String jsonShapeProblem (const juce::String& text)
+        {
+            const auto* bytes = text.toRawUTF8();
+            const auto size = text.getNumBytesAsUTF8();
+            std::vector<int> keysPerLevel;   // per open container: its key count, or -1 for an array
+            std::unordered_set<std::string_view> distinctKeys;
+            std::string_view lastString;
+            bool lastWasString = false;
+            int separators = 0;
+            for (size_t i = 0; i < size; ++i)
+            {
+                const auto c = bytes[i];
+                if (c == '"' || c == '\'')   // JUCE's parser takes '...' strings as well as "..."
+                {
+                    const auto start = ++i;
+                    while (i < size && bytes[i] != c)
+                        i += bytes[i] == '\\' ? 2 : 1;
+                    lastString = std::string_view (bytes + start, std::min (i, size) - start);
+                    lastWasString = true;
+                    continue;
+                }
+                if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
+                    continue;
+                const auto keyFollows = lastWasString;
+                lastWasString = false;
+                if (c == '[' || c == '{')
+                {
+                    if ((int) keysPerLevel.size() >= maxJsonDepth)
+                        return "it nests deeper than " + juce::String (maxJsonDepth);
+                    keysPerLevel.push_back (c == '{' ? 0 : -1);
+                }
+                else if ((c == ']' || c == '}') && ! keysPerLevel.empty())
+                    keysPerLevel.pop_back();
+                else if (c == ',' || c == ':')
+                {
+                    if (++separators > maxJsonSeparators)
+                        return "it has more than " + juce::String (maxJsonSeparators) + " values";
+                    if (c != ':' || ! keyFollows || keysPerLevel.empty() || keysPerLevel.back() < 0)
+                        continue;
+                    if (++keysPerLevel.back() > maxJsonObjectKeys)
+                        return "an object has more than " + juce::String (maxJsonObjectKeys) + " keys";
+                    if (distinctKeys.insert (lastString).second && (int) distinctKeys.size() > maxJsonDistinctKeys)
+                        return "it has more than " + juce::String (maxJsonDistinctKeys) + " distinct keys";
+                }
+            }
+            return {};
+        }
+
         bool nestsTooDeepImpl (const juce::String& text)
         {
-            constexpr int maxDepth = 64;
+            constexpr int maxDepth = maxJsonDepth;
             int depth = 0;
             juce::juce_wchar quote = 0;   // the character that opened the current string; 0 outside one
             bool escaped = false;
@@ -529,6 +585,26 @@ namespace a3t
 
         const juce::StringArray knownTopKeys {
             "version", "uuid", "revision", "track", "analysis", "stems", "cues", "loops", "phrases", "events" };
+
+        // A list longer than the reader keeps: what it had, for verify and a rewrite to refuse.
+        void noteOverflow (const juce::var& list, const char* where, int cap, juce::StringArray& overLimit)
+        {
+            if (const auto* arr = list.getArray(); arr != nullptr && arr->size() > cap)
+                overLimit.add (juce::String (where) + " has " + juce::String (arr->size()) + " entries; the cap is "
+                               + juce::String (cap));
+        }
+
+        juce::StringArray overflowsOf (const juce::var& v)
+        {
+            juce::StringArray overLimit;
+            noteOverflow (v["track"]["tags"], "track.tags", maxSourceTags, overLimit);
+            noteOverflow (v["track"]["myTags"], "track.myTags", maxMyTags, overLimit);
+            noteOverflow (v["cues"], "cues", maxCues, overLimit);
+            noteOverflow (v["loops"], "loops", maxLoops, overLimit);
+            noteOverflow (v["phrases"], "phrases", maxPhrases, overLimit);
+            noteOverflow (v["events"], "events", maxEvents, overLimit);
+            return overLimit;
+        }
 
         A3tData dataFromObject (const juce::var& v)
         {
@@ -614,16 +690,24 @@ namespace a3t
     }
 
     juce::var cuesToVar (const std::vector<Cue>& v) { return listToVar (v, cueToVar); }
-    std::vector<Cue> cuesFromVar (const juce::var& v) { return listFromVar<Cue> (v, cueFromVar); }
+    std::vector<Cue> cuesFromVar (const juce::var& v) { return listFromVar<Cue> (v, cueFromVar, maxCues); }
     juce::var loopsToVar (const std::vector<Loop>& v) { return listToVar (v, loopToVar); }
-    std::vector<Loop> loopsFromVar (const juce::var& v) { return listFromVar<Loop> (v, loopFromVar); }
+    std::vector<Loop> loopsFromVar (const juce::var& v) { return listFromVar<Loop> (v, loopFromVar, maxLoops); }
     juce::var phrasesToVar (const std::vector<Phrase>& v) { return listToVar (v, phraseToVar); }
-    std::vector<Phrase> phrasesFromVar (const juce::var& v) { return listFromVar<Phrase> (v, phraseFromVar); }
+    std::vector<Phrase> phrasesFromVar (const juce::var& v) { return listFromVar<Phrase> (v, phraseFromVar, maxPhrases); }
     juce::var eventsToVar (const std::vector<Event>& v) { return listToVar (v, [] (const Event& e) { return toVar (e); }); }
     std::vector<Event> eventsFromVar (const juce::var& v) { return listFromVar<Event> (v, eventFromVar, maxEvents); }
     juce::var analysisToVar (const Analysis& a) { return analysisToVarImpl (a); }
     Analysis analysisFromVar (const juce::var& v) { return analysisFromVarImpl (v); }
     bool nestsTooDeep (const juce::String& text) { return nestsTooDeepImpl (text); }
+
+    juce::String jsonLimitProblem (const juce::String& json)
+    {
+        const auto bytes = (juce::int64) json.getNumBytesAsUTF8();
+        if (bytes > maxJsonBytes)
+            return "the JSON text is " + juce::String (bytes) + " bytes; the cap is " + juce::String (maxJsonBytes);
+        return jsonShapeProblem (json);
+    }
 
     juce::var trackToVar (const TrackInfo& t)
     {
@@ -665,7 +749,7 @@ namespace a3t
         Loaded out;
         out.status = Status::damaged;
 
-        if (nestsTooDeep (json))
+        if (jsonLimitProblem (json).isNotEmpty())
             return out;
 
         juce::var v;
@@ -685,6 +769,7 @@ namespace a3t
             return out;
 
         out.data = dataFromObject (v);
+        out.overLimit = overflowsOf (v);
         out.status = Status::ok;
         return out;
     }

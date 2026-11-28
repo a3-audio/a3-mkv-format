@@ -24,6 +24,8 @@ namespace
             case Status::newer:   return "its a3t.json is from a newer version of the format";
             case Status::ok:      break;
         }
+        if (! existing.overLimit.isEmpty())
+            return "its a3t.json's " + existing.overLimit[0] + "; a rewrite would drop the rest";
         if (data.uuid != existing.data.uuid)
             return "the data belongs to another track (uuid " + data.uuid + ", the file's is "
                    + existing.data.uuid + ")";
@@ -43,9 +45,10 @@ namespace
     // by the copy, so such a file is refused.
     juce::String readAttachments (const juce::File& file, std::vector<Attachment>& attachments)
     {
-        const auto format = av::openFormat (file);
+        juce::String refusal;
+        const auto format = av::openFormat (file, &refusal);
         if (format == nullptr)
-            return "cannot open " + file.getFullPathName();
+            return "cannot open " + file.getFullPathName() + (refusal.isEmpty() ? juce::String() : " (" + refusal + ")");
         for (unsigned i = 0; i < format->nb_streams; ++i)
         {
             const auto& stream = *format->streams[i];

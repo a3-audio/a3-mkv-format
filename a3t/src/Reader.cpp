@@ -71,7 +71,7 @@ namespace a3t
         {
             if (! file.existsAsFile())
                 return result;
-            const auto format = av::openFormat (file);
+            const auto format = av::openFormat (file, &result.error);
             if (format == nullptr || ! isMatroska (*format) || audioStreamIndex (*format, 0) < 0)
                 return result;
 
@@ -79,7 +79,10 @@ namespace a3t
             const auto usable = loaded.status == Status::ok;
             result.status = loaded.status == Status::none ? Status::damaged : loaded.status;
             if (usable)
+            {
                 result.data = std::move (loaded.data);
+                result.overLimit = loaded.overLimit;
+            }
             result.layout = layoutOf (file, *format, usable ? &result.data : nullptr);
         }
         catch (...)

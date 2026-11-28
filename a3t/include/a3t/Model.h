@@ -142,6 +142,11 @@ namespace a3t
         juce::var extra;
     };
 
+    // The longest lists a reader keeps (maxSourceTags and maxEvents too); the writer refuses longer ones (README,
+    // "Limits when reading"). Hot cues have 16 slots, memory cues and loops have no format limit but no deck shows
+    // a thousand; a phrase is at least a bar, and 4096 bars are two hours at 136 BPM.
+    constexpr int maxCues = 1024, maxLoops = 1024, maxPhrases = 4096, maxMyTags = 256;
+
     struct A3tData
     {
         juce::String uuid;
@@ -188,7 +193,11 @@ namespace a3t
     // Sets track.tags as a whole; a stored list the reader could not take (kept among the unknown keys) goes too.
     void replaceTags (TrackInfo&, std::vector<SourceTag>);
 
-    // Everything the format restricts beyond its types: checkProvenance, then checkTags. The writer, addToTrack and
-    // verifyTrack apply it.
+    // Every list within the cap a reader keeps (maxCues, maxLoops, maxPhrases, maxEvents, maxMyTags; track.tags is
+    // checkTags'): an error naming the list, or empty.
+    juce::String checkListSizes (const A3tData&);
+
+    // Everything the format restricts beyond its types: checkProvenance, checkTags, then checkListSizes. The writer,
+    // addToTrack and verifyTrack apply it.
     juce::String checkValues (const A3tData&);
 }

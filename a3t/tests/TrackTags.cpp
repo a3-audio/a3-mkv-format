@@ -227,7 +227,8 @@ TEST (TrackTags, TheCheckRefusesWhatTheLimitsDoNotAllow)
     EXPECT_TRUE (checkTags (second).contains ("track.tags[1]")) << checkTags (second);
 }
 
-// Readers tolerate: what the limits refuse is read and kept as stored.
+// Readers tolerate: what the limits refuse is read and kept as stored, up to maxSourceTags entries (the rest is
+// reported in overLimit, which verify and a rewrite refuse).
 TEST (TrackTags, TheReaderKeepsTagsTheLimitsRefuse)
 {
     juce::Array<juce::var> list;
@@ -245,10 +246,12 @@ TEST (TrackTags, TheReaderKeepsTagsTheLimitsRefuse)
     root->setProperty ("track", juce::var (track));
     const auto r = parse (juce::JSON::toString (juce::var (root)));
     ASSERT_EQ (r.status, Status::ok);
-    ASSERT_EQ (r.data.track.tags.size(), 257u);
+    ASSERT_EQ (r.data.track.tags.size(), (size_t) maxSourceTags);
     EXPECT_EQ (r.data.track.tags[0].name, "A=B");
     EXPECT_EQ (r.data.track.tags[1].value, "x\ny");
     EXPECT_FALSE (checkTags (r.data.track).isEmpty());
+    ASSERT_EQ (r.overLimit.size(), 1);
+    EXPECT_TRUE (r.overLimit[0].contains ("track.tags has 257 entries")) << r.overLimit[0];
 }
 
 // ---- writing, verifying, rewriting, adding ----
