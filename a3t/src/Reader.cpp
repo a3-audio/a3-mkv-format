@@ -79,7 +79,16 @@ namespace a3t
             // Closed before a count opens the file again: libav holds the attachments once per open.
             format.reset();
             if (result.layout.lengthFrames == 0)
+            {
+                if (declared > (juce::int64) maxCountedSeconds * result.layout.sampleRate)
+                {
+                    OpenResult refused;
+                    refused.error = "the container says the audio is longer than six hours, and a3t.json does not give "
+                                    "its length; counting it would take as long as decoding it";
+                    return refused;
+                }
                 result.layout.lengthFrames = countFramesQuickly (file, 0).value_or (declared);
+            }
         }
         catch (...)
         {

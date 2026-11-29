@@ -18,6 +18,7 @@
 #include <sys/wait.h>
 
 #include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <functional>
 
@@ -1111,4 +1112,26 @@ TEST (Limits, ACountStopsAtItsCap)
     EXPECT_FALSE (countFramesQuickly (file, 1, 19999).has_value());
     EXPECT_FALSE (countFramesQuickly (file, 0, 19999).has_value());   // the PCM track 0
     EXPECT_EQ (maxCountedSeconds, 6 * 60 * 60);
+}
+
+// A file whose container says it is longer than a count may run (and whose a3t.json does not give the length) is
+// not opened: counting it would take time in proportion to the audio, not the file.
+TEST (Limits, AFileLongerThanTheCountCapIsRefused)
+{
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "long.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false } });
+    juce::MemoryBlock bytes;
+    ASSERT_TRUE (file.loadFileAsData (bytes));
+    std::string b ((const char*) bytes.getData(), bytes.getSize());
+    const auto at = b.find ("\x44\x89\x88");   // Info/Duration, an 8-byte float in milliseconds
+    ASSERT_NE (at, std::string::npos);
+    const double sevenHours = 7.0 * 3600.0 * 1000.0;
+    juce::uint64 raw;
+    std::memcpy (&raw, &sevenHours, 8);
+    for (int i = 0; i < 8; ++i)
+        b[at + 3 + (size_t) i] = (char) (raw >> (56 - 8 * i));
+    ASSERT_TRUE (file.replaceWithData (b.data(), b.size()));
+    const auto opened = openTrack (file);
+    EXPECT_EQ (opened.status, Status::none);
+    EXPECT_TRUE (opened.error.contains ("six hours")) << opened.error;
 }
