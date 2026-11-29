@@ -56,6 +56,9 @@ enum class Input { a3mkv, byName };
 // when it was opened. After the open the budget is lifted for the audio.
 Format openFormat (const juce::File& file, juce::String* refusal = nullptr, Input input = Input::byName);
 
+// Why openFormat refuses the file (empty if it opens): for an error message after another reader failed on it.
+juce::String whyNotOpened (const juce::File& file, Input input = Input::byName);
+
 // The stream index of the `track`-th audio stream (attachments and video do not count); -1 if none.
 inline int audioStreamIndex (const AVFormatContext& format, int track)
 {

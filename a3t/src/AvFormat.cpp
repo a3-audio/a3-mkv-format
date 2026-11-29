@@ -82,6 +82,14 @@ namespace
     struct IoFree { void operator() (AVIOContext* io) const { freeIo (io); } };
     using Io = std::unique_ptr<AVIOContext, IoFree>;
 
+    // The demuxers the writer's source audio may use (libav's names; "mov" is MP4/M4A/ALAC).
+    constexpr const char* sourceFormats = "wav,w64,flac,mp3,mov,matroska,ogg,aiff,aac";
+
+    int refuseNestedOpen (AVFormatContext*, AVIOContext**, const char*, int, AVDictionary**)
+    {
+        return AVERROR (EPERM);
+    }
+
     bool namedA3mkv (const juce::File& file) { return file.getFileExtension().equalsIgnoreCase (".a3mkv"); }
 
     // The budgeted reader over an opened descriptor (taken over), or nothing.
@@ -159,9 +167,18 @@ Format openFormat (const juce::File& path, juce::String* refusal, Input input)
     context->flags |= AVFMT_FLAG_CUSTOM_IO;
     context->probesize = openProbeBytes;
     context->max_streams = maxOpenStreams;
+    // No demuxer may open another file or URL (concat, HLS, a reference in an MP4): it would bypass both gates.
+    context->io_open = refuseNestedOpen;
+    context->format_whitelist = av_strdup (matroskaOnly ? "matroska" : sourceFormats);
     const auto* format = matroskaOnly ? av_find_input_format ("matroska") : nullptr;
     if (avformat_open_input (&context, path.getFullPathName().toRawUTF8(), format, nullptr) < 0)
-        return budget->exceeded ? refused (refusal, budgetRefusal (budget->bytesRead)) : Format();
+    {
+        if (budget->exceeded)
+            return refused (refusal, budgetRefusal (budget->bytesRead));
+        return refused (refusal, matroskaOnly ? juce::String ("libav cannot read it as Matroska")
+                                              : "libav cannot read it as one of the audio formats a3t takes ("
+                                                    + juce::String (sourceFormats) + ")");
+    }
     io.release();   // the context owns it now; FormatCloser frees it
     Format opened (context);
     if (avformat_find_stream_info (context, nullptr) < 0 && ! budget->exceeded)
@@ -170,5 +187,12 @@ Format openFormat (const juce::File& path, juce::String* refusal, Input input)
         return refused (refusal, budgetRefusal (budget->bytesRead));
     budget->budget = -1;
     return opened;
+}
+
+juce::String whyNotOpened (const juce::File& file, Input input)
+{
+    juce::String refusal;
+    openFormat (file, &refusal, input);
+    return refusal;
 }
 }

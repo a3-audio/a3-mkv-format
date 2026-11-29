@@ -1042,3 +1042,46 @@ TEST (Limits, TheLargestFileDataOfAnAttachmentCounts)
     EXPECT_TRUE (checkContainerSizes (*sizes).contains ("cover.jpg is 15000000 bytes")) << checkContainerSizes (*sizes);
 }
 
+// ---- the writer's source audio ----
+
+// The reviewer's case: a "stem.wav" that is an ffconcat list makes libav open the file it names itself, outside the
+// scan and the budget (a3t build peaked at 2.3 GB). Sources may only be audio formats, and no demuxer may open
+// another file.
+TEST (Limits, ASourceThatOpensAnotherFileIsRefused)
+{
+    TempDir t;
+    writeRawA3mkv (t.dir, "hostile.mkv", { { "notes.txt", zeros (maxOtherAttachmentBytes + 1), false } });
+    const auto list = t.dir.getChildFile ("stem.wav");
+    ASSERT_TRUE (list.replaceWithText ("ffconcat version 1.0\nfile hostile.mkv\n"));
+    juce::String why;
+    EXPECT_EQ (av::openFormat (list, &why), nullptr);
+    EXPECT_TRUE (why.contains ("audio formats")) << why;
+    EXPECT_FALSE (probeAudio (list).has_value());
+
+    WriteRequest r;
+    r.original = list;
+    r.stems = { writeTestWav (t.dir, "s.wav", 44100, 2, 16, 4000, 220.0) };
+    r.data.uuid = uuid;
+    r.output = t.dir.getChildFile ("out.a3mkv");
+    const auto result = writeTrack (r);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("audio formats")) << result.error;
+}
+
+// A source with a cover larger than the open budget: the writer says why it cannot read it.
+TEST (Limits, TheWriterSaysWhyItCannotReadASource)
+{
+    TempDir t;
+    const auto bytes = mp4WithCover ((size_t) openBudgetBytes + 1000000);
+    const auto source = t.dir.getChildFile ("cover.m4a");
+    ASSERT_TRUE (source.replaceWithData (bytes.data(), bytes.size()));
+    WriteRequest r;
+    r.original = source;
+    r.stems = { writeTestWav (t.dir, "s.wav", 44100, 2, 16, 4000, 220.0) };
+    r.data.uuid = uuid;
+    r.output = t.dir.getChildFile ("out.a3mkv");
+    const auto result = writeTrack (r);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("before the first audio")) << result.error;
+}
+

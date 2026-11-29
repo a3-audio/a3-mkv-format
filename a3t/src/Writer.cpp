@@ -54,7 +54,11 @@ namespace
             const auto info = probeAudio (files[i]);
             const auto frames = info ? countFrames (files[i]) : std::nullopt;
             if (! frames)
-                return "cannot read " + trackName (inputs.firstTrack + (int) i) + ": " + files[i].getFullPathName();
+            {
+                const auto why = av::whyNotOpened (files[i]);
+                return "cannot read " + trackName (inputs.firstTrack + (int) i) + ": " + files[i].getFullPathName()
+                       + (why.isEmpty() ? juce::String() : " (" + why + ")");
+            }
             inputs.files[i] = { files[i], *info, *frames };
         }
         return {};
