@@ -250,11 +250,15 @@ read-only file descriptor:
    MiB = 23068672 bytes; it never reads past the size the file had when it was opened. Whatever the scan misses,
    libav cannot load more than that. A file the writer makes needs about 1.7 MB, a file with its metadata at the
    cap opens.
-3. *The audio.* The budget ends with the open; after it libav reads one block at a time, each whole. The scan reads
-   every cluster header anyway, so a cluster above 32 MiB (in a cluster of unknown size, a block above it) refuses
-   the file: `a cluster at 0x... is N bytes; the cap is 33554432 (remux the file with smaller clusters)`. The
-   library's largest cluster is 1011053 bytes (204 files, at most 733 clusters a file); libav's muxer closes a
-   cluster at 5 MiB or 5 s. A file with more than 262144 clusters and other elements is refused as `the file has
+3. *The audio.* The budget ends with the open; after it libav reads one block at a time, each whole, and decoding a
+   block costs about seven times its size at once (packet, decoded frame, TrackDecoder's float copy). The scan reads
+   every cluster header anyway, so a cluster above 8 MiB (in a cluster of unknown size, a block above it) refuses
+   the file: `a cluster at 0x... is N bytes; the cap is 8388608 (remux the file with smaller clusters)`. That keeps a
+   decoder at about 60 MB more. The library's largest cluster is 1011053 bytes (204 files, at most 733 clusters a
+   file); libav's muxer closes a cluster at 5 MiB. The first cluster is read while the file is opened, so its blocks
+   are held to the open budget (22 MiB), whatever their cap. Every CueClusterPosition must be the start of a cluster
+   the scan walked (`a cue points to 0x..., where no cluster the scan walked starts`): libav seeks to whatever a Cue
+   names, and a cluster hidden in a Void or inside another block would otherwise escape the cap. A file with more than 262144 clusters and other elements is refused as `the file has
    more than 262144 clusters and other elements; the cap is 262144 (remux it with larger clusters, as the a3t
    writer makes them)`, which is a limit, not damage.
 
@@ -271,10 +275,15 @@ flac, mp3, mov for MP4/M4A/ALAC, matroska, ogg, aiff, aac) under the same budget
 (an ffconcat list or an HLS playlist named `.wav` is refused), and a source that is refused says why (`cannot read
 Original: ... (libav read N bytes before the first audio; ...)`).
 
-**Counting frames.** A file whose a3t.json does not give its length is counted: FLAC from each frame's header, PCM
-from the packet sizes, anything else by decoding (`countFramesQuickly`; on the library the count is the decoder's to
-the frame). A count gives up past six hours of audio, and a file whose container says it is longer is not opened:
-silence compresses so well that one hour of silent FLAC is 3.5 MB, and decoding it took 3 s (now 0.17 s by headers).
+**Counting frames.** A file whose a3t.json does not give its length is counted (`countFramesQuickly`): FLAC from
+each frame's header, but only a frame whose header CRC-8 holds, whose block size is within STREAMINFO's largest and
+whose packet holds exactly that frame (its CRC-16 holds, no second frame inside); PCM from the packet sizes;
+anything else, and any FLAC packet that does not check out, by decoding. On the library the count is the decoder's to
+the frame. A count gives up past six hours of audio, and neither `openTrack` nor `TrackDecoder::open` opens a file
+whose container says it is longer. The fast count is for FLAC and PCM only: one hour of silent FLAC (3.5 MB) took
+3 s to decode and 0.17 s by headers, but 5.8 hours of Opus silence (12.8 MB) still decode, 26.7 s, within the cap.
+`TrackDecoder::lengthFrames` is the container's length (or this count) and can be up to six hours for a file that
+lies about it; a player should size its buffers from `openTrack`'s length, which a3t.json and the container agree on.
 `verify` still decodes every track, which checks the audio as well as its length, bounded by the same six hours; on
 a cold disk it reads the whole file (4 to 5 s for a library file).
 

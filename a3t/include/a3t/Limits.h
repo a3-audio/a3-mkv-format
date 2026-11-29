@@ -72,9 +72,12 @@ namespace a3t
     constexpr int maxScanNameBytes = 1024;      // a longer attachment name is held to the cap for any other attachment
 
     // A cluster, and in a cluster of unknown size a block: libav reads a block into memory whole when the audio is
-    // read, after the open budget is lifted. The library's largest cluster is 1011053 bytes (204 files, at most 733
-    // clusters a file), libav's muxer closes one at 5 MiB or 5 s: 32 MiB is 33 times the library's largest.
-    constexpr juce::int64 maxClusterBytes = 32 * mebibyte;
+    // read, after the open budget is lifted, and decoding it costs about seven times its size at once (the packet,
+    // the decoded frame and TrackDecoder's float copy: a 31 MiB block of 8-bit mono PCM took a decoder to 225 MB).
+    // The library's largest cluster is 1011053 bytes (204 files, at most 733 clusters a file) and libav's muxer
+    // closes one at 5 MiB: 8 MiB is eight times the library's largest and keeps a decoder at about 60 MB more.
+    // Every Cue has to name a cluster the scan walked, so a seek cannot reach one it did not check.
+    constexpr juce::int64 maxClusterBytes = 8 * mebibyte;
 
     // What a container scan found: each attachment's declared size, in file order, the metadata total, and why the
     // scan does not vouch for the structure (empty if it does).
