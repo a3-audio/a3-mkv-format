@@ -363,4 +363,78 @@ namespace a3t
         }
         return stemDefault;
     }
+
+    namespace
+    {
+        double lerp (double a, double b, double t) { return a + (b - a) * t; }
+
+        // The shortest way round: 170 to -170 goes through 180.
+        double lerpAngle (double a, double b, double t)
+        {
+            double delta = std::fmod (b - a, 360.0);
+            if (delta > 180.0)  delta -= 360.0;
+            if (delta < -180.0) delta += 360.0;
+            double result = std::fmod (a + delta * t, 360.0);
+            if (result > 180.0)  result -= 360.0;
+            if (result < -180.0) result += 360.0;
+            return result;
+        }
+
+        // The point before the offset and the one after it; `from` is the start value at offset 0.
+        template <typename Point, typename Blend>
+        auto samplePath (const std::vector<Point>& path, Point from, double offset, Blend blend)
+        {
+            Point previous = from;
+            for (const auto& point : path)
+            {
+                if (offset < point.beatOffset)
+                    return blend (previous, point, (offset - previous.beatOffset) / (point.beatOffset - previous.beatOffset));
+                previous = point;
+            }
+            return blend (previous, previous, 0.0);
+        }
+
+        void applyPosition (const Event& e, double beat, StemPose& pose)
+        {
+            const PathPoint start { 0.0, e.azimuth, e.elevation };
+            const auto at = samplePath (e.path, start, beat - e.beat, [] (const PathPoint& a, const PathPoint& b, double t) {
+                return PathPoint { 0.0, lerpAngle (a.azimuth, b.azimuth, t), lerp (a.elevation, b.elevation, t) };
+            });
+            pose.azimuth = at.azimuth;
+            pose.elevation = at.elevation;
+        }
+
+        void applyWidth (const Event& e, double beat, StemPose& pose)
+        {
+            const WidthPoint start { 0.0, e.width };
+            pose.width = samplePath (e.widthPath, start, beat - e.beat, [] (const WidthPoint& a, const WidthPoint& b, double t) {
+                return WidthPoint { 0.0, lerp (a.width, b.width, t) };
+            }).width;
+        }
+    }
+
+    StemPose poseAt (const std::vector<Event>& events, int stem, double beat, StemPose stemDefault)
+    {
+        StemPose pose = stemDefault;
+        bool positionDone = false, widthDone = false;
+        for (auto it = events.rbegin(); it != events.rend() && ! (positionDone && widthDone); ++it)
+        {
+            if (it->stem != stem || it->beat > beat || ! it->active)
+                continue;
+            const auto kind = EventList::slotKind (*it);
+            if (kind == 0 && ! positionDone)
+            {
+                positionDone = true;
+                if (it->type == EventType::setpos)
+                    applyPosition (*it, beat, pose);
+            }
+            else if (kind == 2 && ! widthDone)
+            {
+                widthDone = true;
+                if (it->type == EventType::setwidth)
+                    applyWidth (*it, beat, pose);
+            }
+        }
+        return pose;
+    }
 }

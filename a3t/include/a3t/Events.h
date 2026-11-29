@@ -105,4 +105,16 @@ namespace a3t
     // The last active position event of the stem at or before the beat;
     // a resetpos (or none) gives the stem's default.
     HomePose homePoseAt (const std::vector<Event>&, int stem, double beat, HomePose stemDefault);
+
+    struct StemPose
+    {
+        double azimuth = 0.0, elevation = 0.0, width = 1.0;
+    };
+
+    // `events` sorted as above. Position and width are resolved on their own: the last active setpos/resetpos of the
+    // stem at or before the beat decides azimuth and elevation, the last active setwidth/resetwidth the width. A
+    // reset (or none) gives the default; a set gives its start value moved along its path, linear in beats, azimuth
+    // by the shortest arc, held after the last point. The next event of its kind is later than the beat, so it has
+    // already cut the path short.
+    StemPose poseAt (const std::vector<Event>&, int stem, double beat, StemPose stemDefault);
 }
