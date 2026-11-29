@@ -119,6 +119,46 @@ every rewrite writes back unchanged, so its `merge`, `add` and `rewriteMetadata`
 with the same text as well.
 An older `verify` does not check the limits.
 
+## Event paths and width (format v1.5)
+
+An event in `events` has a `type`; the file knows these, and anything else is kept unchanged (below):
+
+| `type` | Keys beyond `stem`, `beat`, `active`, `origin` |
+|---|---|
+| `shot` (also when `type` is missing) | `shape`, `bars`, `reversed`, `speed`, `seed` |
+| `setpos` | `azimuth`, `elevation` (degrees, the start value), optional `path` |
+| `resetpos` | none: the stem goes back to its default position |
+| `setwidth` (new) | `width` (0 to 1, the start value), optional `path` |
+| `resetwidth` (new) | none: the stem goes back to its default width (1.0 unless the player says otherwise) |
+
+A `path` is a list of points; `beat` in a point is the offset in beats from the event's own `beat`:
+
+```json
+{ "type": "setpos", "stem": 1, "beat": 32, "azimuth": 0, "elevation": 10,
+  "path": [ { "beat": 4, "azimuth": 90, "elevation": 10 }, { "beat": 8, "azimuth": 170, "elevation": 40 } ] }
+{ "type": "setwidth", "stem": 1, "beat": 32, "width": 1.0,
+  "path": [ { "beat": 8, "width": 0.2 } ] }
+```
+
+Between two points (the event's own values stand at offset 0) the value moves linearly in beats, an azimuth along the
+shorter arc (170 to -170 goes through 180); after the last point it holds. The next `setpos`/`resetpos` of the same stem
+(`setwidth`/`resetwidth` for width) ends a path where it falls: the path is cut, not stretched. Position and width are
+independent, so a stem can have a `setpos` and a `setwidth` at the same beat. `poseAt` (Events.h) is that rule as one
+function, `StemPose poseAt (sortedEvents, stem, beat, stemDefault)`; players call it instead of re-implementing it.
+
+Limits: at most 256 points (`maxPathPoints`) in a path, offsets finite, strictly increasing, the first above 0 and the
+last at most 4096 beats (`maxPathBeats`), `width` within 0 and 1, and at most 16384 path points (`maxPathPointsPerFile`)
+in a file. The writer refuses an event that breaks any of this (`checkEventPaths`, part of `checkValues`: the message
+names the event). A reader keeps the valid prefix of a path (it ends at the first point that breaks a rule, nothing is
+reordered), clamps a `width` into 0 to 1 and reports a file over the point total in `overLimit`, so `verify`, `merge`,
+`add` and `rewriteMetadata` refuse it. All values are quantised like other beats.
+
+Nothing is written unless it is set: a file without paths or width events has the same `a3t.json` text after a read
+and a write as before, and the format's major version stays 1. An older a3t (before v1.5) reads `setwidth` and `resetwidth` as unknown events and writes them back whole, but it
+knows `setpos` without `path`: its `merge`, `add` and `rewriteMetadata` write such an event back without the path, so
+files that carry paths belong to this version or later. A player that does not
+sample paths takes the event's own start value.
+
 ## Stem source and grid method (format v1.2)
 
 Two optional fields record how a file's stems and its beat grid were made. Both are additive: a file without them
@@ -342,6 +382,7 @@ object counts as a key, whatever whitespace stands before it (JUCE skips everyth
 | `loops` | 1024 | as cues |
 | `phrases` | 4096 | a phrase is at least a bar; 4096 bars are two hours at 136 BPM |
 | `events` | 512 | as before |
+| path points in all `events` | 16384 | v1.5: 64 paths of the longest length (256); counted over the events the reader takes |
 
 A longer list is not an error for a reader: the file opens with status ok and the first entries up to the cap, and
 `overLimit` (in `Loaded` and `OpenResult`) names the list, how many entries the reader would take from it (entries

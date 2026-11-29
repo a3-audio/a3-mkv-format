@@ -435,3 +435,43 @@ TEST (Rewrite, RewriteRefusesEighteenTracks)
     EXPECT_TRUE (error.contains ("not 1 to 17")) << error;
     EXPECT_FALSE (error.contains ("verification failed")) << error;
 }
+
+// A file without paths or width (format v1.4 and before) comes out of a rewrite and of an add with the same events.
+TEST (Rewrite, AV14FileRewritesWithItsEventsUnchanged)
+{
+    TempDir t;
+    auto r = requestFor (t);
+    Event shot;
+    shot.beat = 8.0;
+    shot.seed = 42;
+    Event pos;
+    pos.type = EventType::setpos;
+    pos.beat = 16.0;
+    pos.azimuth = -30.0;
+    pos.elevation = 12.5;
+    Event reset;
+    reset.type = EventType::resetpos;
+    reset.beat = 32.0;
+    r.data.events = { shot, pos, reset };
+    ASSERT_TRUE (writeTrack (r).ok);
+
+    const auto eventsText = [&] {
+        const auto text = serialise (dataOf (r.output));
+        return juce::JSON::toString (juce::JSON::parse (text)["events"], true);
+    };
+    const auto before = eventsText();
+    EXPECT_FALSE (before.contains ("path"));
+    EXPECT_FALSE (before.contains ("width"));
+
+    auto changed = dataOf (r.output);
+    changed.revision += 1;
+    changed.track.comment = "rewritten";
+    ASSERT_TRUE (rewriteMetadata (r.output, changed).ok);
+    EXPECT_EQ (eventsText(), before);
+
+    TrackAdditions add;
+    add.tags = std::vector<SourceTag> { { "URL", "https://example.org", {} } };
+    const auto added = addToTrack (r.output, add);
+    ASSERT_TRUE (added.ok) << added.error;
+    EXPECT_EQ (eventsText(), before);
+}
