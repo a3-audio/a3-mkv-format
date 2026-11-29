@@ -1197,3 +1197,94 @@ TEST (Limits, ACueMustPointAtAClusterTheScanSaw)
     EXPECT_TRUE (sizes->structureProblem.isEmpty()) << sizes->structureProblem;
 }
 
+namespace
+{
+    // A Matroska file of one FLAC track made from `wav`, each packet passed through `change` first.
+    template <typename Change>
+    juce::File flacWithPackets (const juce::File& dir, const juce::File& wav, juce::int64 frames, Change change)
+    {
+        auto source = encodeFlac (wav, 44100, 16, frames);
+        const auto out = dir.getChildFile ("flac.mkv");
+        MkvMuxer muxer;
+        EXPECT_TRUE (muxer.create (out));
+        const auto stream = muxer.addAudio (source->parameters(), source->timeBase(), trackName (0), true);
+        EXPECT_TRUE (muxer.start());
+        std::vector<std::string> packets;
+        std::vector<juce::int64> pts;
+        av::Packet packet (av_packet_alloc());
+        while (source->next (*packet))
+        {
+            packets.emplace_back ((const char*) packet->data, (size_t) packet->size);
+            pts.push_back (packet->pts);
+            av_packet_unref (packet.get());
+        }
+        packets = change (packets);
+        for (size_t i = 0; i < packets.size(); ++i)
+        {
+            av::Packet p (av_packet_alloc());
+            av_new_packet (p.get(), (int) packets[i].size());
+            std::memcpy (p->data, packets[i].data(), packets[i].size());
+            p->pts = p->dts = i < pts.size() ? pts[i] : pts.back() + (juce::int64) (i - pts.size() + 1) * 4096;
+            EXPECT_TRUE (muxer.write (*p, stream, source->timeBase()));
+        }
+        EXPECT_TRUE (muxer.finish());
+        return out;
+    }
+}
+
+// The reviewer's I-2: a FLAC frame header's block size is trusted only if its CRC-8 holds, it is within STREAMINFO's
+// largest block, and the packet is exactly that one frame (its CRC-16 holds). Otherwise the count decodes.
+TEST (Limits, TheQuickCountDoesNotTrustAFlacHeaderThatLies)
+{
+    TempDir t;
+    const auto wav = writeTestWav (t.dir, "f.wav", 44100, 2, 16, 44100, 330.0);
+    using Packets = std::vector<std::string>;
+
+    const auto lying = flacWithPackets (t.dir, wav, 44100, [] (const Packets&) {
+        Packets fake;
+        for (int i = 0; i < 2000; ++i)   // header: 65536 frames a block, a wrong CRC-8, then garbage
+            fake.push_back (std::string ("\xff\xf8\x79\x18", 4) + (char) (i % 128) + std::string ("\xff\xff\x00", 3) + std::string (16, 'g'));
+        return fake;
+    });
+    EXPECT_EQ (countFramesQuickly (lying, 0), countFrames (lying, 0));
+    if (const auto decoder = TrackDecoder::open (lying, 0))   // the container's own length, not 2000 x 65536
+        EXPECT_LT (decoder->lengthFrames(), (juce::int64) 2000 * 65536);
+
+    const auto twoInOne = flacWithPackets (t.dir, wav, 44100, [] (const Packets& in) {
+        Packets out;
+        for (size_t i = 0; i < in.size(); i += 2)
+            out.push_back (in[i] + (i + 1 < in.size() ? in[i + 1] : std::string()));
+        return out;
+    });
+    EXPECT_EQ (countFramesQuickly (twoInOne, 0), countFrames (twoInOne, 0));
+
+    const auto damaged = flacWithPackets (t.dir, wav, 44100, [] (Packets in) {
+        for (auto& p : in)
+            p[p.size() / 2] = (char) (p[p.size() / 2] ^ 0x5a);
+        return in;
+    });
+    EXPECT_EQ (countFramesQuickly (damaged, 0), countFrames (damaged, 0));
+
+    const auto plain = flacWithPackets (t.dir, wav, 44100, [] (Packets in) { return in; });
+    EXPECT_EQ (countFramesQuickly (plain, 0), std::optional<juce::int64> (44100));
+}
+
+// TrackDecoder takes the container's length as it is (the deck sizes a stem's buffer from it), so a declared
+// length past maxCountedSeconds does not open, as openTrack already refuses it.
+TEST (Limits, TheDecoderRefusesADeclaredLengthPastTheCap)
+{
+    TempDir t;
+    const auto file = writeRawA3mkv (t.dir, "long.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false } });
+    juce::MemoryBlock bytes;
+    ASSERT_TRUE (file.loadFileAsData (bytes));
+    std::string b ((const char*) bytes.getData(), bytes.getSize());
+    const auto at = b.find ("\x44\x89\x88");
+    ASSERT_NE (at, std::string::npos);
+    const double sevenHours = 7.0 * 3600.0 * 1000.0;
+    juce::uint64 raw;
+    std::memcpy (&raw, &sevenHours, 8);
+    for (int i = 0; i < 8; ++i)
+        b[at + 3 + (size_t) i] = (char) (raw >> (56 - 8 * i));
+    ASSERT_TRUE (file.replaceWithData (b.data(), b.size()));
+    EXPECT_EQ (TrackDecoder::open (file, 0), nullptr);
+}

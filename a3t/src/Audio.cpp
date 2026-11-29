@@ -4,6 +4,7 @@
 #include "AvPtr.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace a3t
@@ -12,10 +13,60 @@ namespace
 {
     juce::int64 defaultCap (int rate) { return (juce::int64) maxCountedSeconds * std::max (rate, 1); }
 
-    // The block size in a FLAC frame header (each packet of a FLAC stream holds one frame); 0 if it is not one.
-    int flacBlockSize (const uint8_t* d, int size)
+    uint8_t crc8 (const uint8_t* d, int n)   // FLAC's header CRC: polynomial x^8 + x^2 + x + 1, from 0
     {
-        if (size < 6 || d[0] != 0xff || (d[1] & 0xfe) != 0xf8)
+        uint8_t crc = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            crc ^= d[i];
+            for (int b = 0; b < 8; ++b)
+                crc = (uint8_t) ((crc & 0x80) != 0 ? (crc << 1) ^ 0x07 : crc << 1);
+        }
+        return crc;
+    }
+
+    juce::uint32 crc16Step (juce::uint32 crc, uint8_t byte)   // FLAC's frame CRC: x^16 + x^15 + x^2 + 1, from 0
+    {
+        crc ^= (juce::uint32) byte << 8;
+        for (int b = 0; b < 8; ++b)
+            crc = ((crc & 0x8000) != 0 ? (crc << 1) ^ 0x8005 : crc << 1) & 0xffff;
+        return crc;
+    }
+
+    // The packet's CRC-16 holds over all of it. CRC-16 runs on through a frame that ends with its own CRC (the
+    // running value is 0 there), so two frames in one packet would pass too: a running 0 followed by a frame sync
+    // before the end means a second frame, and the packet is decoded instead.
+    bool wholeFrame (const uint8_t* d, int size)
+    {
+        juce::uint32 crc = 0;
+        for (int i = 0; i < size - 2; ++i)
+        {
+            if (i > 0 && crc == 0 && d[i] == 0xff && (d[i + 1] & 0xfe) == 0xf8)
+                return false;
+            crc = crc16Step (crc, d[i]);
+        }
+        return crc == (((juce::uint32) d[size - 2] << 8) | d[size - 1]);
+    }
+
+    // STREAMINFO's largest block size (libav keeps STREAMINFO bare or behind "fLaC" and a block header); 0 if unknown.
+    int flacMaxBlockSize (const AVCodecParameters& p)
+    {
+        const auto* bytes = p.extradata;
+        auto size = p.extradata_size;
+        if (size >= 8 && std::memcmp (bytes, "fLaC", 4) == 0)
+        {
+            bytes += 8;
+            size -= 8;
+        }
+        return size >= 4 ? (bytes[2] << 8) | bytes[3] : 0;
+    }
+
+    // The block size of a packet that is exactly one sound FLAC frame: its header CRC-8 holds, its block size is
+    // within STREAMINFO's largest, and the frame CRC-16 over the whole packet holds (so the packet holds this one
+    // frame and nothing after it). 0 for anything else, which the caller then decodes.
+    int flacBlockSize (const uint8_t* d, int size, int maxBlock)
+    {
+        if (size < 8 || d[0] != 0xff || (d[1] & 0xfe) != 0xf8)
             return 0;
         int numberBytes = 1;   // the frame or sample number, UTF-8 coded, from byte 4
         if ((d[4] & 0x80) != 0)
@@ -26,14 +77,18 @@ namespace
             if (numberBytes < 2 || numberBytes > 7)
                 return 0;
         }
-        const auto at = 4 + numberBytes;
-        const int code = d[2] >> 4;
-        if (code == 1) return 192;
-        if (code >= 2 && code <= 5) return 576 << (code - 2);
-        if (code == 6) return at < size ? d[at] + 1 : 0;
-        if (code == 7) return at + 1 < size ? ((d[at] << 8) | d[at + 1]) + 1 : 0;
-        if (code >= 8) return 256 << (code - 8);
-        return 0;
+        auto at = 4 + numberBytes;
+        const int code = d[2] >> 4, rateCode = d[2] & 0x0f;
+        int block = 0;
+        if (code == 1) block = 192;
+        else if (code >= 2 && code <= 5) block = 576 << (code - 2);
+        else if (code == 6 && at < size) block = d[at++] + 1;
+        else if (code == 7 && at + 1 < size) { block = ((d[at] << 8) | d[at + 1]) + 1; at += 2; }
+        else if (code >= 8) block = 256 << (code - 8);
+        at += rateCode == 12 ? 1 : (rateCode == 13 || rateCode == 14) ? 2 : 0;
+        if (block <= 0 || maxBlock <= 0 || block > maxBlock || at + 3 > size || crc8 (d, at) != d[at])
+            return 0;
+        return wholeFrame (d, size) ? block : 0;
     }
 
     // Frames in one packet, read from its header or size; nothing for a codec that has to be decoded.
@@ -41,7 +96,7 @@ namespace
     {
         if (p.codec_id == AV_CODEC_ID_FLAC)
         {
-            const auto n = flacBlockSize (packet.data, packet.size);
+            const auto n = flacBlockSize (packet.data, packet.size, flacMaxBlockSize (p));
             return n > 0 ? std::optional<int> (n) : std::nullopt;
         }
         const auto bits = av_get_exact_bits_per_sample (p.codec_id);
@@ -184,7 +239,8 @@ struct TrackDecoder::Impl
             return false;
         pending.assign ((size_t) numChannels, {});
         length = av::declaredLength (*format, stream);
-        return true;
+        // A caller sizes its buffer from the length; one past what a count may reach does not open.
+        return length <= (juce::int64) maxCountedSeconds * rate;
     }
 
     int bufferedFrames() const { return (int) (pending[0].size() - pendingStart); }
