@@ -613,3 +613,74 @@ TEST (Merge, MergeOnASixTrackFileKeepsStemFive)
     EXPECT_EQ (packetsOfAll (file, 6), packets);
     EXPECT_EQ (juce::String (audioStreamsOf (file)[5].title), "Stem 5");
 }
+
+namespace
+{
+    Event posWithPath (double beat, int stem, double endAzimuth)
+    {
+        auto e = posAt (beat, stem, 0.0);
+        e.path = { { 2.0, endAzimuth / 2, 0.0 }, { 4.0, endAzimuth, 5.0 } };
+        return e;
+    }
+
+    Event widthAt (double beat, int stem, double width)
+    {
+        Event e;
+        e.type = EventType::setwidth;
+        e.beat = beat;
+        e.stem = stem;
+        e.width = width;
+        e.widthPath = { { 1.0, width / 2 } };
+        return e;
+    }
+}
+
+TEST (Merge, ASetposPathIsMergedWhole)
+{
+    auto laptop = laptopData();
+    auto rig = sidecarFor (laptop);
+    auto events = laptop.events;
+    events.push_back (posWithPath (64.0, 0, 90.0));
+    rig.events = events;
+    const auto changes = diff (laptop, rig);
+    ASSERT_EQ (changes.size(), 1u);
+    EXPECT_EQ (changes[0].kind, Change::Kind::added);
+    const auto merged = applyChanges (laptop, rig, { changes[0].key });
+    const auto it = std::find_if (merged.events.begin(), merged.events.end(), [] (const Event& e) { return e.beat == 64.0; });
+    ASSERT_NE (it, merged.events.end());
+    EXPECT_TRUE (*it == posWithPath (64.0, 0, 90.0));
+    EXPECT_EQ (it->path.size(), 2u);
+}
+
+TEST (Merge, ChangedPathCountsAsAChangedEvent)
+{
+    auto laptop = laptopData();
+    laptop.events.push_back (posWithPath (64.0, 0, 90.0));
+    sortEvents (laptop.events);
+    auto rig = sidecarFor (laptop);
+    rig.events = laptop.events;
+    EXPECT_TRUE (diff (laptop, rig).empty());
+    for (auto& e : *rig.events)
+        if (e.beat == 64.0)
+            e.path[1].azimuth = 45.0;
+    const auto changes = diff (laptop, rig);
+    ASSERT_EQ (changes.size(), 1u);
+    EXPECT_EQ (changes[0].kind, Change::Kind::changed);
+    EXPECT_EQ (changes[0].key, "event:0:64.000000:position");
+}
+
+TEST (Merge, WidthAndPositionAtOneBeatAreTwoItems)
+{
+    auto laptop = laptopData();
+    auto rig = sidecarFor (laptop);
+    auto events = laptop.events;
+    events.push_back (posAt (64.0, 0, 20.0));
+    events.push_back (widthAt (64.0, 0, 0.6));
+    rig.events = events;
+    const auto changes = diff (laptop, rig);
+    ASSERT_EQ (changes.size(), 2u);
+    EXPECT_NE (find (changes, "event:0:64.000000:position"), nullptr);
+    EXPECT_NE (find (changes, "event:0:64.000000:width"), nullptr);
+    const auto merged = applyChanges (laptop, rig, { "event:0:64.000000:width" });
+    EXPECT_EQ (merged.events.size(), laptop.events.size() + 1);
+}

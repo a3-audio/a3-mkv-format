@@ -392,3 +392,32 @@ TEST (Sidecar, HugeBasedOnRevisionIsClamped)
     ASSERT_TRUE (file.replaceWithText (R"({"version":2,"based_on":{"uuid":"u","revision":-1e300},"events":[]})"));
     EXPECT_EQ (loadSidecar (file).sidecar.basedOnRevision, -2147483647 - 1);
 }
+
+TEST (Sidecar, PathAndWidthEventsRoundTrip)
+{
+    TempFolder tmp;
+    const auto file = tmp.dir.getChildFile ("t.a3events.json");
+    auto s = sampleSidecar();
+    Event pos;
+    pos.type = EventType::setpos;
+    pos.beat = 16.0;
+    pos.azimuth = 10.0;
+    pos.path = { { 4.0, 90.0, 5.0 }, { 8.0, -170.0, 0.0 } };
+    Event width;
+    width.type = EventType::setwidth;
+    width.beat = 16.0;
+    width.width = 0.25;
+    width.widthPath = { { 2.0, 1.0 } };
+    Event reset;
+    reset.type = EventType::resetwidth;
+    reset.beat = 32.0;
+    s.events = std::vector<Event> { pos, width, reset };
+    ASSERT_TRUE (saveSidecar (file, s));
+    const auto loaded = loadSidecar (file);
+    ASSERT_EQ (loaded.status, Status::ok);
+    ASSERT_TRUE (loaded.sidecar.events.has_value());
+    ASSERT_EQ (loaded.sidecar.events->size(), 3u);
+    EXPECT_TRUE ((*loaded.sidecar.events)[0] == pos);
+    EXPECT_TRUE ((*loaded.sidecar.events)[1] == width);
+    EXPECT_TRUE ((*loaded.sidecar.events)[2] == reset);
+}
