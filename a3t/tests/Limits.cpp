@@ -964,3 +964,81 @@ TEST (Limits, AnMp4IsRefusedCheaply)
     EXPECT_EQ (format, nullptr);
     EXPECT_TRUE (why.contains ("before the first audio")) << why;
 }
+
+// ---- the audio: a block is read whole when it is played ----
+
+// The reviewer's case: one 200 MiB SimpleBlock made verify peak at 244 MB, after the open budget is lifted. The scan
+// reads every cluster header anyway, so a cluster (or, in a cluster of unknown size, a block) above the cap refuses
+// the file. Sizes count as declared, so a cut-off file is enough to show it.
+TEST (Limits, AClusterOrBlockAboveTheCapIsRefused)
+{
+    TempDir t;
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 });
+    auto sizes = scanContainer (written (t, ebmlHeader() + segment
+                                                + header ({ 0x1f, 0x43, 0xb6, 0x75 }, (juce::uint64) maxClusterBytes + 1) + "abc"));
+    ASSERT_TRUE (sizes.has_value());
+    const auto error = checkContainerSizes (*sizes);
+    EXPECT_TRUE (error.contains ("a cluster at")) << error;
+    EXPECT_TRUE (error.contains (juce::String (maxClusterBytes + 1) + " bytes; the cap is " + juce::String (maxClusterBytes))) << error;
+    EXPECT_FALSE (error.contains ("damaged")) << error;
+
+    sizes = scanContainer (written (t, ebmlHeader() + segment + unknownSize ({ 0x1f, 0x43, 0xb6, 0x75 })
+                                           + element ({ 0xe7 }, std::string (1, '\0'))
+                                           + header ({ 0xa3 }, (juce::uint64) maxClusterBytes + 1) + "abc"));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (checkContainerSizes (*sizes).contains ("a block at")) << checkContainerSizes (*sizes);
+
+    sizes = scanContainer (written (t, ebmlHeader() + segment + header ({ 0x1f, 0x43, 0xb6, 0x75 }, (juce::uint64) maxClusterBytes) + "abc"));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (checkContainerSizes (*sizes).isEmpty()) << checkContainerSizes (*sizes);
+}
+
+TEST (Limits, AFileWithA200MegabyteBlockIsRefusedWithBoundedMemory)
+{
+    TempDir t;
+    const auto source = writeRawA3mkv (t.dir, "source.a3mkv", { { "a3t.json", blockOf (jsonOfSize (2000)), false } });
+    juce::MemoryBlock block;
+    source.loadFileAsData (block);
+    const std::string b ((const char*) block.getData(), block.getSize());
+    const auto ebml = parsedAt (b, 0);
+    const auto ebmlBytes = b.substr (0, ebml.dataStart + ebml.size);
+    const auto segment = parsedAt (b, ebmlBytes.size());
+    std::string body;
+    for (auto p = segment.dataStart; p < std::min (b.size(), segment.dataStart + segment.size);)
+    {
+        const auto e = parsedAt (b, p);
+        body += b.substr (p, e.dataStart + e.size - p);
+        p = e.dataStart + e.size;
+    }
+    // One cluster holding one 200 MiB SimpleBlock for track 1, behind the muxer's own elements.
+    const auto blockBytes = std::string ("\x81\x00\x00\x80", 4) + std::string (200 * (size_t) mebibyte, '\0');
+    const auto big = element ({ 0x1f, 0x43, 0xb6, 0x75 }, element ({ 0xe7 }, std::string (1, '\0')) + element ({ 0xa3 }, blockBytes));
+    const auto file = t.dir.getChildFile ("bigblock.a3mkv");
+    {
+        const auto bytes = ebmlBytes + element ({ 0x18, 0x53, 0x80, 0x67 }, body + big);
+        ASSERT_TRUE (file.replaceWithData (bytes.data(), bytes.size()));
+    }
+    const auto baseline = baselinePeakKb (t);
+    for (const auto* command : { "info", "verify" })
+    {
+        const auto m = runMeasured (t, { command, file.getFullPathName() });
+        EXPECT_EQ (m.exitCode, 2) << command << ": " << m.err;
+        EXPECT_TRUE (m.err.contains ("the cap is " + juce::String (maxClusterBytes))) << m.err;
+        EXPECT_LT (m.peakKb, baseline + allowedGrowthKb) << command << " peaked at " << m.peakKb << " KB";
+        EXPECT_LT (m.seconds, 2.0);
+    }
+    file.deleteFile();
+}
+
+// libav may keep any FileData of an AttachedFile that has two; the largest is the one that counts.
+TEST (Limits, TheLargestFileDataOfAnAttachmentCounts)
+{
+    TempDir t;
+    const auto file = element ({ 0x61, 0xa7 }, element ({ 0x46, 0x6e }, "cover.jpg") + element ({ 0x46, 0x5c }, std::string (15000000, 'd'))
+                                                   + element ({ 0x46, 0x5c }, "\xff\xd8\xff"));
+    const auto sizes = scanContainer (written (t, ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + attachments (file)));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_EQ (sizeOf (*sizes, "cover.jpg"), 15000000);
+    EXPECT_TRUE (checkContainerSizes (*sizes).contains ("cover.jpg is 15000000 bytes")) << checkContainerSizes (*sizes);
+}
+

@@ -20,7 +20,7 @@ juce::int64 attachmentCap (const juce::String& filename)
 juce::String checkContainerSizes (const ContainerSizes& sizes)
 {
     if (sizes.structureProblem.isNotEmpty())
-        return "the container's structure is damaged or not one a reader vouches for: " + sizes.structureProblem;
+        return sizes.structureProblem;
     for (const auto& [filename, bytes] : sizes.attachments)
         if (bytes > attachmentCap (filename))
             return (filename.isEmpty() ? juce::String ("an attachment without a name") : filename) + " is "

@@ -106,10 +106,10 @@ namespace
             auto pos = first->end();
             const auto segment = header (pos);
             if (! segment || segment->id != idSegment)
-                return fail ("no segment after the EBML header");
+                return damage ("no segment after the EBML header");
             walkSegment (segment->dataStart, segment->unknownSize ? length : segment->end());
             if (sizes.structureProblem.isEmpty() && ! segment->unknownSize && segment->end() < length)
-                fail ("data after the segment, at " + at (segment->end()));
+                damage ("data after the segment, at " + at (segment->end()));
             return sizes;
         }
 
@@ -122,6 +122,22 @@ namespace
         }
 
         bool failed() const { return sizes.structureProblem.isNotEmpty(); }
+
+        std::optional<ContainerSizes> damage (const juce::String& what)
+        {
+            return fail ("the container is damaged or not one a reader vouches for: " + what);
+        }
+
+        // A cluster (or, in a cluster of unknown size, a block) larger than a reader takes: libav reads a block
+        // into memory whole.
+        bool clusterTooLarge (const Header& h, const char* what)
+        {
+            if (h.size <= maxClusterBytes)
+                return false;
+            fail (juce::String (what) + " at " + at (h.start) + " is " + juce::String (h.size) + " bytes; the cap is "
+                  + juce::String (maxClusterBytes) + " (remux the file with smaller clusters)");
+            return true;
+        }
 
         // One element header at `pos`: an ID of 1 to 4 bytes, a size of 1 to 8; nothing if it is not one.
         std::optional<Header> header (juce::int64 pos)
@@ -164,12 +180,13 @@ namespace
         {
             if (++elements > maxScanElements)
             {
-                fail ("more than " + juce::String (maxScanElements) + " elements");
+                fail ("the file has more than " + juce::String (maxScanElements) + " clusters and other elements; the cap is "
+                      + juce::String (maxScanElements) + " (remux it with larger clusters, as the a3t writer makes them)");
                 return std::nullopt;
             }
             const auto h = header (pos);
             if (! h && pos + (juce::int64) maxHeaderBytes <= std::min (end, length))
-                fail ("an unreadable element header at " + at (pos));
+                damage ("an unreadable element header at " + at (pos));
             return h;
         }
 
@@ -182,11 +199,13 @@ namespace
                 if (! h)
                     return;
                 if (h->unknownSize && h->id != idCluster)
-                    return (void) fail ("an element of unknown size at " + at (pos));
+                    return (void) damage ("an element of unknown size at " + at (pos));
                 if (! h->unknownSize && h->end() > end && end < length)
-                    return (void) fail ("the element at " + at (pos) + " overruns the segment");
+                    return (void) damage ("the element at " + at (pos) + " overruns the segment");
                 if (h->id == idCluster)
                 {
+                    if (clusterTooLarge (*h, "a cluster"))
+                        return;
                     pos = h->unknownSize ? walkUnknownCluster (h->dataStart, end) : h->end();
                     continue;
                 }
@@ -209,7 +228,9 @@ namespace
                 if (! child)
                     return pos;
                 if (h->unknownSize)
-                    return (fail ("a cluster child of unknown size at " + at (pos)), length);
+                    return (damage ("a cluster child of unknown size at " + at (pos)), length);
+                if (clusterTooLarge (*h, "a block"))
+                    return length;
                 pos = h->end();
             }
             return pos;
@@ -221,7 +242,8 @@ namespace
             if (std::find (visited.begin(), visited.end(), h.start) != visited.end())
                 return;
             if ((int) visited.size() >= maxScanLevel1)
-                return (void) fail ("more than " + juce::String (maxScanLevel1) + " top-level elements");
+                return (void) fail ("the file has more than " + juce::String (maxScanLevel1) + " top-level elements besides clusters; the cap is "
+                                    + juce::String (maxScanLevel1) + ", as in libav");
             visited.push_back (h.start);
             sizes.metadataBytes = saturatingAdd (sizes.metadataBytes, h.size);
             forEachChild (h, [this, &h] (const Header& child) {
@@ -241,9 +263,9 @@ namespace
                 if (! h)
                     return;
                 if (h->unknownSize)
-                    return (void) fail ("an element of unknown size at " + at (pos));
+                    return (void) damage ("an element of unknown size at " + at (pos));
                 if (h->end() > parent.end())
-                    return (void) fail ("the element at " + at (pos) + " overruns its parent at " + at (parent.start));
+                    return (void) damage ("the element at " + at (pos) + " overruns its parent at " + at (parent.start));
                 visitChild (*h);
                 pos = h->end();
             }
@@ -252,14 +274,15 @@ namespace
         void readAttachedFile (const Header& file)
         {
             if ((int) sizes.attachments.size() >= maxScanAttachments)
-                return (void) fail ("more than " + juce::String (maxScanAttachments) + " attachments");
+                return (void) fail ("the file has more than " + juce::String (maxScanAttachments) + " attachments; the cap is "
+                                    + juce::String (maxScanAttachments));
             juce::String name;
             std::optional<juce::int64> dataSize;
             forEachChild (file, [&] (const Header& field) {
                 if (field.id == idFileName)
                     name = nameAt (field);
-                if (field.id == idFileData)
-                    dataSize = field.size;
+                if (field.id == idFileData)   // more than one: libav may keep either, so the largest counts
+                    dataSize = std::max (dataSize.value_or (0), field.size);
             });
             if (dataSize)
                 sizes.attachments.emplace_back (name, *dataSize);
@@ -279,7 +302,8 @@ namespace
         void readSeek (const Header& seek)
         {
             if (++seekEntries > maxSeekEntries)
-                return (void) fail ("more than " + juce::String (maxSeekEntries) + " seek entries");
+                return (void) fail ("the file has more than " + juce::String (maxSeekEntries) + " seek entries; the cap is "
+                                    + juce::String (maxSeekEntries));
             forEachChild (seek, [this] (const Header& field) {
                 if (field.id != idSeekPosition || field.size < 1 || field.size > 8)
                     return;
@@ -307,7 +331,7 @@ namespace
                 if (! h)
                     continue;
                 if (h->unknownSize)
-                    return (void) fail ("a seek entry points to an element of unknown size at " + at (pos));
+                    return (void) damage ("a seek entry points to an element of unknown size at " + at (pos));
                 if (isOneOf (h->id, loadedLevel1))
                     visit (*h);
             }

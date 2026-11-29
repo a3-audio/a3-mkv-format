@@ -69,6 +69,11 @@ namespace a3t
     constexpr int maxScanAttachments = 32;
     constexpr int maxScanNameBytes = 1024;      // a longer attachment name is held to the cap for any other attachment
 
+    // A cluster, and in a cluster of unknown size a block: libav reads a block into memory whole when the audio is
+    // read, after the open budget is lifted. The library's largest cluster is 1011053 bytes (204 files, at most 733
+    // clusters a file), libav's muxer closes one at 5 MiB or 5 s: 32 MiB is 33 times the library's largest.
+    constexpr juce::int64 maxClusterBytes = 32 * mebibyte;
+
     // What a container scan found: each attachment's declared size, in file order, the metadata total, and why the
     // scan does not vouch for the structure (empty if it does).
     struct ContainerSizes
