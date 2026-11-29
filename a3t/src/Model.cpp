@@ -373,7 +373,7 @@ namespace a3t
                 if (! std::isfinite (point.beatOffset) || point.beatOffset <= previous || point.beatOffset > maxPathBeats)
                     return "path offsets must be finite, increasing, above 0 and at most " + juce::String (maxPathBeats);
                 if (! valueOk (point))
-                    return "path values out of range (finite angles, width within 0 and 1)";
+                    return "path values out of range (finite angles, width within 0 and 360 degrees)";
                 previous = point.beatOffset;
             }
             return {};
@@ -382,13 +382,13 @@ namespace a3t
         juce::String checkEvent (const Event& e)
         {
             const auto finite = [] (double x) { return std::isfinite (x); };
-            const auto widthOk = [] (double w) { return w >= 0.0 && w <= 1.0; };   // false for NaN too
+            const auto widthOk = [] (double w) { return w >= minWidthDegrees && w <= maxWidthDegrees; };   // false for NaN too
             if (e.type == EventType::setpos)
                 return checkPath (e.path, [&] (const PathPoint& p) { return finite (p.azimuth) && finite (p.elevation); });
             if (e.type == EventType::setwidth)
             {
                 if (! widthOk (e.width))
-                    return "width must be within 0 and 1";
+                    return "width must be within 0 and 360 degrees";
                 return checkPath (e.widthPath, [&] (const WidthPoint& p) { return widthOk (p.width); });
             }
             return {};

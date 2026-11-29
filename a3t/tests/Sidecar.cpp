@@ -406,8 +406,8 @@ TEST (Sidecar, PathAndWidthEventsRoundTrip)
     Event width;
     width.type = EventType::setwidth;
     width.beat = 16.0;
-    width.width = 0.25;
-    width.widthPath = { { 2.0, 1.0 } };
+    width.width = 90.0;
+    width.widthPath = { { 2.0, 180.0 } };
     Event reset;
     reset.type = EventType::resetwidth;
     reset.beat = 32.0;

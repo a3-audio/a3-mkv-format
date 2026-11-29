@@ -113,7 +113,7 @@ namespace a3t
             return true;
         }
 
-        double clampedWidth (double width) { return std::clamp (width, 0.0, 1.0); }
+        double clampedWidth (double width) { return std::clamp (width, minWidthDegrees, maxWidthDegrees); }
 
         // The valid prefix of a path: it ends at the first point that is malformed, not after the one before it, or
         // beyond maxPathBeats, and at maxPathPoints. Nothing is reordered.

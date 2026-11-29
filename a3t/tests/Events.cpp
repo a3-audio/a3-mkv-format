@@ -302,7 +302,7 @@ TEST (Events, ToVarWritesOnlyValidBars)
 
 namespace
 {
-    Event setwidthAt (int stem, double beat, double width = 1.0)
+    Event setwidthAt (int stem, double beat, double width = 60.0)
     {
         Event e;
         e.type = EventType::setwidth;
@@ -343,14 +343,14 @@ TEST (Events, SetposWithoutPathWritesNoPathKey)
 
 TEST (Events, SetwidthRoundTrips)
 {
-    auto e = setwidthAt (1, 8.0, 0.4);
-    e.widthPath = { { 2.0, 0.8 }, { 6.0, 0.1 } };
+    auto e = setwidthAt (1, 8.0, 90.0);
+    e.widthPath = { { 2.0, 180.0 }, { 6.0, 30.0 } };
     const auto written = toVar (e);
     EXPECT_EQ (written["type"].toString(), "setwidth");
     const auto again = eventFromVar (written);
     ASSERT_TRUE (again.has_value());
     EXPECT_TRUE (*again == e);
-    EXPECT_EQ (again->width, 0.4);
+    EXPECT_EQ (again->width, 90.0);
     EXPECT_EQ (again->widthPath.size(), 2u);
 }
 
@@ -367,12 +367,12 @@ TEST (Events, ResetwidthRoundTrips)
     EXPECT_TRUE (*again == e);
 }
 
-TEST (Events, WidthIsClampedToZeroOne)
+TEST (Events, WidthIsClampedToZeroTo360Degrees)
 {
-    const auto high = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":1.5})"));
-    const auto low = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":-0.2})"));
+    const auto high = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":400})"));
+    const auto low = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":-20})"));
     ASSERT_TRUE (high.has_value() && low.has_value());
-    EXPECT_EQ (high->width, 1.0);
+    EXPECT_EQ (high->width, 360.0);
     EXPECT_EQ (low->width, 0.0);
 }
 
@@ -414,4 +414,11 @@ TEST (Events, SetwidthAndSetposShareNoSlot)
     EXPECT_EQ (list.add (setposAt (1, 4.0)), EventList::Add::added);
     EXPECT_EQ (list.add (setwidthAt (1, 4.0)), EventList::Add::added);
     EXPECT_EQ (list.add (setwidthAt (1, 4.0)), EventList::Add::occupied);
+}
+
+TEST (Events, WidthDefaultsToSixtyDegrees)
+{
+    EXPECT_EQ (Event{}.width, 60.0);
+    EXPECT_EQ (WidthPoint{}.width, 60.0);
+    EXPECT_EQ (StemPose{}.width, 60.0);
 }

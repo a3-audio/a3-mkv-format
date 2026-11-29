@@ -1464,21 +1464,23 @@ TEST (Limits, TheWriterRefusesAnUnsortedPath)
     EXPECT_TRUE (checkValues (d).contains (juce::String (maxPathPoints))) << checkValues (d);
 }
 
-TEST (Limits, TheWriterRefusesWidthAboveOne)
+TEST (Limits, TheWriterRefusesWidthOutsideZeroTo360Degrees)
 {
     A3tData d;
     d.uuid = uuid;
     Event e;
     e.type = EventType::setwidth;
-    e.width = 1.5;
+    e.width = 361.0;
     d.events = { e };
     EXPECT_TRUE (checkValues (d).contains ("width")) << checkValues (d);
-    d.events[0].width = -0.2;
+    d.events[0].width = -20.0;
     EXPECT_FALSE (checkValues (d).isEmpty());
-    d.events[0].width = 0.5;
-    d.events[0].widthPath = { { 1.0, 1.2 } };
+    d.events[0].width = 360.0;
+    EXPECT_TRUE (checkValues (d).isEmpty()) << checkValues (d);
+    d.events[0].width = 90.0;
+    d.events[0].widthPath = { { 1.0, 361.0 } };
     EXPECT_TRUE (checkValues (d).contains ("width")) << checkValues (d);
-    d.events[0].widthPath = { { 1.0, 0.2 } };
+    d.events[0].widthPath = { { 1.0, 45.0 } };
     EXPECT_TRUE (checkValues (d).isEmpty()) << checkValues (d);
 }
 

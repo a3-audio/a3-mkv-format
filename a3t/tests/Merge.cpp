@@ -675,7 +675,7 @@ TEST (Merge, WidthAndPositionAtOneBeatAreTwoItems)
     auto rig = sidecarFor (laptop);
     auto events = laptop.events;
     events.push_back (posAt (64.0, 0, 20.0));
-    events.push_back (widthAt (64.0, 0, 0.6));
+    events.push_back (widthAt (64.0, 0, 120.0));
     rig.events = events;
     const auto changes = diff (laptop, rig);
     ASSERT_EQ (changes.size(), 2u);

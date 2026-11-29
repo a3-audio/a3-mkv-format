@@ -12,6 +12,11 @@
 // Mirrors the a3events file of StemDeck, plus setpos/resetpos.
 namespace a3t
 {
+    // Width is in degrees, as in StemDeck (0 to 360); the default is StemDeck's.
+    constexpr double minWidthDegrees = 0.0;
+    constexpr double maxWidthDegrees = 360.0;
+    constexpr double defaultWidthDegrees = 60.0;
+
     enum class Shape { orbit, ping, rise, scat };
     enum class Origin { hand, prepared };
     enum class EventType { shot, setpos, resetpos, setwidth, resetwidth, unknown };
@@ -24,7 +29,7 @@ namespace a3t
 
     struct WidthPoint
     {
-        double beatOffset = 0.0, width = 1.0;
+        double beatOffset = 0.0, width = defaultWidthDegrees;
     };
 
     inline bool operator== (const PathPoint& a, const PathPoint& b)
@@ -53,8 +58,8 @@ namespace a3t
         // setpos
         double azimuth = 0.0, elevation = 0.0;
         std::vector<PathPoint> path;        // optional; setpos only
-        // setwidth: the start value, 0..1, and an optional path
-        double width = 1.0;
+        // setwidth: the start value in degrees, 0..360, and an optional path
+        double width = defaultWidthDegrees;
         std::vector<WidthPoint> widthPath;
         // unknown: the object as read
         juce::var raw;
@@ -108,7 +113,7 @@ namespace a3t
 
     struct StemPose
     {
-        double azimuth = 0.0, elevation = 0.0, width = 1.0;
+        double azimuth = 0.0, elevation = 0.0, width = defaultWidthDegrees;
     };
 
     // `events` sorted as above. Position and width are resolved on their own: the last active setpos/resetpos of the

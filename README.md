@@ -128,16 +128,16 @@ An event in `events` has a `type`; the file knows these, and anything else is ke
 | `shot` (also when `type` is missing) | `shape`, `bars`, `reversed`, `speed`, `seed` |
 | `setpos` | `azimuth`, `elevation` (degrees, the start value), optional `path` |
 | `resetpos` | none: the stem goes back to its default position |
-| `setwidth` (new) | `width` (0 to 1, the start value), optional `path` |
-| `resetwidth` (new) | none: the stem goes back to its default width (1.0 unless the player says otherwise) |
+| `setwidth` (new) | `width` (degrees, 0 to 360, the start value), optional `path` |
+| `resetwidth` (new) | none: the stem goes back to its default width (the player's default unless it says otherwise; StemDeck: 60) |
 
 A `path` is a list of points; `beat` in a point is the offset in beats from the event's own `beat`:
 
 ```json
 { "type": "setpos", "stem": 1, "beat": 32, "azimuth": 0, "elevation": 10,
   "path": [ { "beat": 4, "azimuth": 90, "elevation": 10 }, { "beat": 8, "azimuth": 170, "elevation": 40 } ] }
-{ "type": "setwidth", "stem": 1, "beat": 32, "width": 1.0,
-  "path": [ { "beat": 8, "width": 0.2 } ] }
+{ "type": "setwidth", "stem": 1, "beat": 32, "width": 360,
+  "path": [ { "beat": 8, "width": 45 } ] }
 ```
 
 Between two points (the event's own values stand at offset 0) the value moves linearly in beats, an azimuth along the
@@ -147,10 +147,10 @@ independent, so a stem can have a `setpos` and a `setwidth` at the same beat. `p
 function, `StemPose poseAt (sortedEvents, stem, beat, stemDefault)`; players call it instead of re-implementing it.
 
 Limits: at most 256 points (`maxPathPoints`) in a path, offsets finite, strictly increasing, the first above 0 and the
-last at most 4096 beats (`maxPathBeats`), `width` within 0 and 1, and at most 16384 path points (`maxPathPointsPerFile`)
+last at most 4096 beats (`maxPathBeats`), `width` within 0 and 360 degrees (`maxWidthDegrees`), and at most 16384 path points (`maxPathPointsPerFile`)
 in a file. The writer refuses an event that breaks any of this (`checkEventPaths`, part of `checkValues`: the message
 names the event). A reader keeps the valid prefix of a path (it ends at the first point that breaks a rule, nothing is
-reordered), clamps a `width` into 0 to 1 and reports a file over the point total in `overLimit`, so `verify`, `merge`,
+reordered), clamps a `width` into 0 to 360 and reports a file over the point total in `overLimit`, so `verify`, `merge`,
 `add` and `rewriteMetadata` refuse it. All values are quantised like other beats.
 
 Nothing is written unless it is set: a file without paths or width events has the same `a3t.json` text after a read
@@ -158,6 +158,9 @@ and a write as before, and the format's major version stays 1. An older a3t (bef
 knows `setpos` without `path`: its `merge`, `add` and `rewriteMetadata` write such an event back without the path, so
 files that carry paths belong to this version or later. A player that does not
 sample paths takes the event's own start value.
+
+Correction: v1.5 as first merged specified width as 0..1. StemDeck's width is in degrees, so the format says degrees,
+0 to 360. No tool wrote a width under the 0..1 rule, so no file carries one.
 
 ## Stem source and grid method (format v1.2)
 
