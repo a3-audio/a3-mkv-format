@@ -21,6 +21,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 
 using namespace a3t;
 
@@ -1393,4 +1394,111 @@ TEST (Limits, NoReaderDecodesAPacketAboveTheClusterCap)
         // libav still allocates the raw packet (here up to the 24 MiB the block claims); nothing is decoded from it.
         EXPECT_LT (m.peakKb, baseline + 48 * 1024) << command << " peaked at " << m.peakKb << " KB";
     }
+}
+
+// ---- event paths (format v1.5) ----
+
+namespace
+{
+    Event setposWithPoints (int stem, double beat, int points)
+    {
+        Event e;
+        e.type = EventType::setpos;
+        e.stem = stem;
+        e.beat = beat;
+        for (int i = 1; i <= points; ++i)
+            e.path.push_back ({ (double) i, 1.0, 2.0 });
+        return e;
+    }
+
+    std::string jsonWithPathEvents (int events, int pointsEach)
+    {
+        std::string path = "[";
+        for (int i = 1; i <= pointsEach; ++i)
+            path += std::string (i > 1 ? "," : "") + "{\"beat\":" + std::to_string (i) + ",\"azimuth\":1,\"elevation\":2}";
+        path += "]";
+        std::string list = "[";
+        for (int i = 0; i < events; ++i)
+            list += std::string (i ? "," : "") + "{\"type\":\"setpos\",\"stem\":0,\"beat\":" + std::to_string (i * 300)
+                    + ",\"azimuth\":0,\"elevation\":0,\"path\":" + path + "}";
+        return std::string (R"({"version":1,"uuid":")") + uuid + "\",\"events\":" + list + "]}";
+    }
+}
+
+TEST (Limits, AFileWithTooManyPathPointsIsRefusedByVerify)
+{
+    TempDir t;
+    const auto json = jsonWithPathEvents (65, maxPathPoints);   // 16640 points
+    const auto file = fileWithJson (t, json);
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok) << opened.error;
+    ASSERT_EQ (opened.overLimit.size(), 1);
+    EXPECT_TRUE (opened.overLimit[0].contains ("16640")) << opened.overLimit[0];
+    EXPECT_TRUE (opened.overLimit[0].contains (juce::String (maxPathPointsPerFile))) << opened.overLimit[0];
+    EXPECT_FALSE (verifyTrack (file).ok);
+
+    const auto atCap = parse (juce::String (jsonWithPathEvents (64, maxPathPoints)));
+    ASSERT_EQ (atCap.status, Status::ok);
+    EXPECT_TRUE (atCap.overLimit.isEmpty()) << atCap.overLimit.joinIntoString ("; ");
+}
+
+TEST (Limits, TheWriterRefusesAnUnsortedPath)
+{
+    A3tData d;
+    d.uuid = uuid;
+    auto e = setposWithPoints (0, 0.0, 3);
+    e.path[2].beatOffset = 2.0;   // repeats
+    d.events = { e };
+    EXPECT_TRUE (checkValues (d).contains ("path")) << checkValues (d);
+    d.events[0].path[2].beatOffset = 1.5;   // backwards
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].path = { { 0.0, 1.0, 2.0 } };   // first not above 0
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].path = { { maxPathBeats + 1.0, 1.0, 2.0 } };
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].path = { { std::numeric_limits<double>::quiet_NaN(), 1.0, 2.0 } };
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].path = { { 1.0, std::numeric_limits<double>::infinity(), 2.0 } };
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].path = setposWithPoints (0, 0.0, maxPathPoints + 1).path;
+    EXPECT_TRUE (checkValues (d).contains (juce::String (maxPathPoints))) << checkValues (d);
+}
+
+TEST (Limits, TheWriterRefusesWidthAboveOne)
+{
+    A3tData d;
+    d.uuid = uuid;
+    Event e;
+    e.type = EventType::setwidth;
+    e.width = 1.5;
+    d.events = { e };
+    EXPECT_TRUE (checkValues (d).contains ("width")) << checkValues (d);
+    d.events[0].width = -0.2;
+    EXPECT_FALSE (checkValues (d).isEmpty());
+    d.events[0].width = 0.5;
+    d.events[0].widthPath = { { 1.0, 1.2 } };
+    EXPECT_TRUE (checkValues (d).contains ("width")) << checkValues (d);
+    d.events[0].widthPath = { { 1.0, 0.2 } };
+    EXPECT_TRUE (checkValues (d).isEmpty()) << checkValues (d);
+}
+
+TEST (Limits, TheWriterRefusesMorePathPointsThanAFileMayCarry)
+{
+    A3tData d;
+    d.uuid = uuid;
+    for (int i = 0; i < 65; ++i)
+        d.events.push_back (setposWithPoints (0, i * 300.0, maxPathPoints));
+    EXPECT_TRUE (checkValues (d).contains (juce::String (maxPathPointsPerFile))) << checkValues (d);
+}
+
+TEST (Limits, A256PointPathIsAccepted)
+{
+    A3tData d;
+    d.uuid = uuid;
+    d.events = { setposWithPoints (0, 0.0, maxPathPoints) };
+    EXPECT_TRUE (checkValues (d).isEmpty()) << checkValues (d);
+    const auto r = parse (serialise (d));
+    ASSERT_EQ (r.status, Status::ok);
+    ASSERT_EQ (r.data.events.size(), 1u);
+    EXPECT_EQ (r.data.events[0].path.size(), (size_t) maxPathPoints);
 }

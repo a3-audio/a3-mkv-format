@@ -604,6 +604,25 @@ namespace a3t
                                + juce::String (cap));
         }
 
+        // The path points of the events the reader takes, in all: a file may carry maxPathPointsPerFile.
+        void notePathPointOverflow (const juce::var& events, juce::StringArray& overLimit)
+        {
+            const auto* arr = events.getArray();
+            if (arr == nullptr)
+                return;
+            juce::int64 points = 0;
+            int taken = 0;
+            for (const auto& item : *arr)
+            {
+                const auto event = eventFromVar (item);
+                if (! event || taken++ >= maxEvents)
+                    continue;
+                points += (juce::int64) (event->path.size() + event->widthPath.size());
+            }
+            if (points > maxPathPointsPerFile)
+                overLimit.add ("events carry " + juce::String (points) + " path points; the cap is " + juce::String (maxPathPointsPerFile));
+        }
+
         juce::StringArray overflowsOf (const juce::var& v)
         {
             const auto isTag = [] (const juce::var& e) {
@@ -616,6 +635,7 @@ namespace a3t
             noteOverflow (v["loops"], "loops", maxLoops, [] (const juce::var& e) { return loopFromVar (e).has_value(); }, overLimit);
             noteOverflow (v["phrases"], "phrases", maxPhrases, [] (const juce::var& e) { return phraseFromVar (e).has_value(); }, overLimit);
             noteOverflow (v["events"], "events", maxEvents, [] (const juce::var& e) { return eventFromVar (e).has_value(); }, overLimit);
+            notePathPointOverflow (v["events"], overLimit);
             return overLimit;
         }
 

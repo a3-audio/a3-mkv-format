@@ -360,13 +360,64 @@ namespace a3t
         return {};
     }
 
+    namespace
+    {
+        template <typename Point, typename ValueOk>
+        juce::String checkPath (const std::vector<Point>& path, ValueOk valueOk)
+        {
+            if (path.size() > (size_t) maxPathPoints)
+                return juce::String ((juce::int64) path.size()) + " path points; the cap is " + juce::String (maxPathPoints);
+            double previous = 0.0;
+            for (const auto& point : path)
+            {
+                if (! std::isfinite (point.beatOffset) || point.beatOffset <= previous || point.beatOffset > maxPathBeats)
+                    return "path offsets must be finite, increasing, above 0 and at most " + juce::String (maxPathBeats);
+                if (! valueOk (point))
+                    return "path values out of range (finite angles, width within 0 and 1)";
+                previous = point.beatOffset;
+            }
+            return {};
+        }
+
+        juce::String checkEvent (const Event& e)
+        {
+            const auto finite = [] (double x) { return std::isfinite (x); };
+            const auto widthOk = [] (double w) { return w >= 0.0 && w <= 1.0; };   // false for NaN too
+            if (e.type == EventType::setpos)
+                return checkPath (e.path, [&] (const PathPoint& p) { return finite (p.azimuth) && finite (p.elevation); });
+            if (e.type == EventType::setwidth)
+            {
+                if (! widthOk (e.width))
+                    return "width must be within 0 and 1";
+                return checkPath (e.widthPath, [&] (const WidthPoint& p) { return widthOk (p.width); });
+            }
+            return {};
+        }
+    }
+
+    juce::String checkEventPaths (const A3tData& d)
+    {
+        size_t points = 0;
+        for (size_t i = 0; i < d.events.size(); ++i)
+        {
+            if (const auto error = checkEvent (d.events[i]); error.isNotEmpty())
+                return "events[" + juce::String ((juce::int64) i) + "]: " + error;
+            points += d.events[i].path.size() + d.events[i].widthPath.size();
+        }
+        if (points > (size_t) maxPathPointsPerFile)
+            return juce::String ((juce::int64) points) + " path points in events; the cap is " + juce::String (maxPathPointsPerFile);
+        return {};
+    }
+
     juce::String checkValues (const A3tData& d)
     {
         if (const auto error = checkProvenance (d); error.isNotEmpty())
             return error;
         if (const auto error = checkTags (d.track); error.isNotEmpty())
             return error;
-        return checkListSizes (d);
+        if (const auto error = checkListSizes (d); error.isNotEmpty())
+            return error;
+        return checkEventPaths (d);
     }
 
     juce::int64 lengthFramesAt (const AudioInfo& audio, int sampleRate)

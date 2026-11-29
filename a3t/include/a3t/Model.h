@@ -197,7 +197,11 @@ namespace a3t
     // checkTags'): an error naming the list, or empty.
     juce::String checkListSizes (const A3tData&);
 
-    // Everything the format restricts beyond its types: checkProvenance, checkTags, then checkListSizes. The writer,
+    // Every event's path and width within the format's rules (Events.h: finite, increasing offsets, at most
+    // maxPathPoints, width 0..1) and the file's path points within maxPathPointsPerFile: an error naming the event, or empty.
+    juce::String checkEventPaths (const A3tData&);
+
+    // Everything the format restricts beyond its types: checkProvenance, checkTags, checkListSizes, then checkEventPaths. The writer,
     // addToTrack and verifyTrack apply it.
     juce::String checkValues (const A3tData&);
 }
