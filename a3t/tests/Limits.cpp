@@ -1154,3 +1154,46 @@ TEST (Limits, AFileLongerThanTheCountCapIsRefused)
     EXPECT_EQ (opened.status, Status::none);
     EXPECT_TRUE (opened.error.contains ("six hours")) << opened.error;
 }
+
+// ---- third round: Cues, and FLAC headers that lie ----
+
+namespace
+{
+    std::string uintElement (std::initializer_list<unsigned char> id, juce::uint64 value)
+    {
+        std::string bytes;
+        for (int i = 7; i >= 0; --i)
+            bytes += (char) ((value >> (8 * i)) & 0xff);
+        return element (id, bytes);
+    }
+
+    std::string cuesTo (juce::uint64 position)
+    {
+        const auto trackPositions = element ({ 0xb7 }, uintElement ({ 0xf7 }, 1) + uintElement ({ 0xf1 }, position));
+        return element ({ 0x1c, 0x53, 0xbb, 0x6b }, element ({ 0xbb }, uintElement ({ 0xb3 }, 0) + trackPositions));
+    }
+
+    std::string smallCluster() { return element ({ 0x1f, 0x43, 0xb6, 0x75 }, element ({ 0xe7 }, std::string (1, '\0')) + element ({ 0xa3 }, std::string (20, '\0'))); }
+}
+
+// The reviewer's I-1: libav seeks to the cluster a Cue names, wherever that is; a cluster hidden in a Void (or inside
+// another block's payload) never meets the scan's cluster cap. A Cue must name the start of a cluster the scan walked.
+TEST (Limits, ACueMustPointAtAClusterTheScanSaw)
+{
+    TempDir t;
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 });
+    const auto cuesLength = cuesTo (0).size();
+    // Cues, then a Void that hides a cluster (its payload starts 9 bytes in), then a real cluster.
+    const auto hidden = unknownSize ({ 0x1f, 0x43, 0xb6, 0x75 }) + element ({ 0xe7 }, std::string (1, '\0'))
+                        + header ({ 0xa3 }, (juce::uint64) maxClusterBytes * 4);
+    const auto voidElement = element ({ 0xec }, hidden + std::string (64, '\0'));
+    auto sizes = scanContainer (written (t, ebmlHeader() + segment + cuesTo (cuesLength + 9) + voidElement + smallCluster()));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("cue")) << sizes->structureProblem;
+
+    // A Cue at the real cluster is fine.
+    sizes = scanContainer (written (t, ebmlHeader() + segment + cuesTo (cuesLength + voidElement.size()) + voidElement + smallCluster()));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.isEmpty()) << sizes->structureProblem;
+}
+

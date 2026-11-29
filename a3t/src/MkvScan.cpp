@@ -23,6 +23,7 @@ namespace
     constexpr juce::uint32 idSeek = 0x4DBB, idSeekPosition = 0x53AC;
     constexpr juce::uint32 idAttachedFile = 0x61A7, idFileName = 0x466E, idFileData = 0x465C;
     constexpr juce::uint32 idVoid = 0xEC, idCrc = 0xBF;
+    constexpr juce::uint32 idCuePoint = 0xBB, idCueTrackPositions = 0xB7, idCueClusterPosition = 0xF1;
     constexpr std::array<juce::uint32, 7> clusterChildren { 0xE7, 0xA3, 0xA0, 0xA7, 0xAB, 0x5854, 0xAF };
 
     // The top-level elements libav reads into memory.
@@ -108,6 +109,7 @@ namespace
             if (! segment || segment->id != idSegment)
                 return damage ("no segment after the EBML header");
             walkSegment (segment->dataStart, segment->unknownSize ? length : segment->end());
+            checkCues();
             if (sizes.structureProblem.isEmpty() && ! segment->unknownSize && segment->end() < length)
                 damage ("data after the segment, at " + at (segment->end()));
             return sizes;
@@ -206,6 +208,7 @@ namespace
                 {
                     if (clusterTooLarge (*h, "a cluster"))
                         return;
+                    clusterStarts.push_back (pos);
                     pos = h->unknownSize ? walkUnknownCluster (h->dataStart, end) : h->end();
                     continue;
                 }
@@ -251,6 +254,8 @@ namespace
                     readAttachedFile (child);
                 if (h.id == idSeekHead && child.id == idSeek)
                     readSeek (child);
+                if (h.id == idCues && child.id == idCuePoint)
+                    readCuePoint (child);
             });
         }
 
@@ -299,6 +304,41 @@ namespace
             return juce::String::fromUTF8 (text, (int) strnlen (text, got));
         }
 
+        // libav seeks to the cluster a Cue names, wherever that is: each one has to be a cluster the walk checked.
+        void readCuePoint (const Header& point)
+        {
+            forEachChild (point, [this] (const Header& positions) {
+                if (positions.id != idCueTrackPositions)
+                    return;
+                forEachChild (positions, [this] (const Header& field) {
+                    if (field.id == idCueClusterPosition)
+                        if (const auto value = unsignedAt (field))
+                            cuePositions.push_back (segmentStart + (juce::int64) std::min<juce::uint64> (*value, (juce::uint64) length));
+                });
+            });
+        }
+
+        std::optional<juce::uint64> unsignedAt (const Header& field)
+        {
+            unsigned char b[8] {};
+            if (field.size < 1 || field.size > 8 || window.read (field.dataStart, b, (size_t) field.size) != (size_t) field.size)
+                return std::nullopt;
+            juce::uint64 value = 0;
+            for (int i = 0; i < (int) field.size; ++i)
+                value = (value << 8) | b[i];
+            return value;
+        }
+
+        void checkCues()
+        {
+            if (failed() || cuePositions.empty())
+                return;
+            std::sort (clusterStarts.begin(), clusterStarts.end());
+            for (const auto pos : cuePositions)
+                if (pos < length && ! std::binary_search (clusterStarts.begin(), clusterStarts.end(), pos))
+                    return (void) damage ("a cue points to " + at (pos) + ", where no cluster the scan walked starts");
+        }
+
         void readSeek (const Header& seek)
         {
             if (++seekEntries > maxSeekEntries)
@@ -342,6 +382,7 @@ namespace
         int elements = 0, seekEntries = 0;
         ContainerSizes sizes;
         std::vector<juce::int64> visited;   // at most maxScanLevel1
+        std::vector<juce::int64> clusterStarts, cuePositions;   // each at most maxScanElements
         std::deque<juce::int64> seeks;      // at most maxSeekEntries
     };
 }
