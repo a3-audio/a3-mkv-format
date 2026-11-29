@@ -20,7 +20,7 @@ namespace a3t
 
         juce::String changeKey (const Event& e)
         {
-            static const char* const slotNames[] = { "position", "shot", "unknown" };
+            static const char* const slotNames[] = { "position", "shot", "width", "unknown" };
             return "event:" + juce::String (e.stem) + ":" + beatText (e.beat) + ":" + slotNames[EventList::slotKind (e)];
         }
 

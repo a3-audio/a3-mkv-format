@@ -14,7 +14,28 @@ namespace a3t
 {
     enum class Shape { orbit, ping, rise, scat };
     enum class Origin { hand, prepared };
-    enum class EventType { shot, setpos, resetpos, unknown };
+    enum class EventType { shot, setpos, resetpos, setwidth, resetwidth, unknown };
+
+    // A path point; beatOffset counts from the event's own beat, in beats.
+    struct PathPoint
+    {
+        double beatOffset = 0.0, azimuth = 0.0, elevation = 0.0;
+    };
+
+    struct WidthPoint
+    {
+        double beatOffset = 0.0, width = 1.0;
+    };
+
+    inline bool operator== (const PathPoint& a, const PathPoint& b)
+    {
+        return a.beatOffset == b.beatOffset && a.azimuth == b.azimuth && a.elevation == b.elevation;
+    }
+
+    inline bool operator== (const WidthPoint& a, const WidthPoint& b)
+    {
+        return a.beatOffset == b.beatOffset && a.width == b.width;
+    }
 
     struct Event
     {
@@ -31,6 +52,10 @@ namespace a3t
         std::uint64_t seed = 0;
         // setpos
         double azimuth = 0.0, elevation = 0.0;
+        std::vector<PathPoint> path;        // optional; setpos only
+        // setwidth: the start value, 0..1, and an optional path
+        double width = 1.0;
+        std::vector<WidthPoint> widthPath;
         // unknown: the object as read
         juce::var raw;
     };
@@ -38,6 +63,10 @@ namespace a3t
     bool operator== (const Event&, const Event&);
 
     constexpr int maxEvents = 512;
+    // A path: offsets finite, strictly increasing, the first above 0 and the last at most maxPathBeats.
+    constexpr int maxPathPoints = 256;
+    constexpr double maxPathBeats = 4096.0;
+    constexpr int maxPathPointsPerFile = 16384;
 
     // Unknown: returns raw unchanged.
     juce::var toVar (const Event&);
@@ -56,7 +85,7 @@ namespace a3t
         Add add (const Event&);
         const std::vector<Event>& events() const { return list; }
         bool remove (int index);
-        // 0 = position (setpos, resetpos), 1 = shot, 2 = unknown (never occupied).
+        // 0 = position (setpos, resetpos), 1 = shot, 2 = width (setwidth, resetwidth), 3 = unknown (never occupied).
         // A slot is (stem, beat, slotKind): one event each.
         static int slotKind (const Event&);
 

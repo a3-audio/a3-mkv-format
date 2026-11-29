@@ -299,3 +299,119 @@ TEST (Events, ToVarWritesOnlyValidBars)
     e.bars = 0.25;
     EXPECT_EQ (static_cast<double> (toVar (e)["bars"]), 0.25);
 }
+
+namespace
+{
+    Event setwidthAt (int stem, double beat, double width = 1.0)
+    {
+        Event e;
+        e.type = EventType::setwidth;
+        e.stem = stem;
+        e.beat = beat;
+        e.width = width;
+        return e;
+    }
+
+    juce::String pathJson (std::initializer_list<double> offsets)
+    {
+        juce::String text = "[";
+        for (const auto offset : offsets)
+            text << (text == "[" ? "" : ",") << "{\"beat\":" << offset << ",\"azimuth\":10,\"elevation\":5}";
+        return text + "]";
+    }
+
+    std::optional<Event> setposWithPath (const juce::String& path)
+    {
+        return eventFromVar (juce::JSON::parse ("{\"type\":\"setpos\",\"stem\":0,\"beat\":1,\"azimuth\":0,\"elevation\":0,\"path\":" + path + "}"));
+    }
+}
+
+TEST (Events, SetposPathRoundTrips)
+{
+    auto e = setposAt (2, 4.0, 10.0, 20.0);
+    e.path = { { 1.0, 11.0, 21.0 }, { 2.5, -30.0, 0.0 }, { 4.0, 90.0, -45.0 } };
+    const auto again = eventFromVar (toVar (e));
+    ASSERT_TRUE (again.has_value());
+    EXPECT_TRUE (*again == e);
+    EXPECT_EQ (again->path.size(), 3u);
+}
+
+TEST (Events, SetposWithoutPathWritesNoPathKey)
+{
+    EXPECT_FALSE (toVar (setposAt (0, 1.0)).hasProperty ("path"));
+}
+
+TEST (Events, SetwidthRoundTrips)
+{
+    auto e = setwidthAt (1, 8.0, 0.4);
+    e.widthPath = { { 2.0, 0.8 }, { 6.0, 0.1 } };
+    const auto written = toVar (e);
+    EXPECT_EQ (written["type"].toString(), "setwidth");
+    const auto again = eventFromVar (written);
+    ASSERT_TRUE (again.has_value());
+    EXPECT_TRUE (*again == e);
+    EXPECT_EQ (again->width, 0.4);
+    EXPECT_EQ (again->widthPath.size(), 2u);
+}
+
+TEST (Events, ResetwidthRoundTrips)
+{
+    Event e;
+    e.type = EventType::resetwidth;
+    e.stem = 3;
+    e.beat = 16.0;
+    const auto written = toVar (e);
+    EXPECT_EQ (written["type"].toString(), "resetwidth");
+    const auto again = eventFromVar (written);
+    ASSERT_TRUE (again.has_value());
+    EXPECT_TRUE (*again == e);
+}
+
+TEST (Events, WidthIsClampedToZeroOne)
+{
+    const auto high = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":1.5})"));
+    const auto low = eventFromVar (parse (R"({"type":"setwidth","stem":0,"beat":0,"width":-0.2})"));
+    ASSERT_TRUE (high.has_value() && low.has_value());
+    EXPECT_EQ (high->width, 1.0);
+    EXPECT_EQ (low->width, 0.0);
+}
+
+TEST (Events, PathKeepsTheValidPrefix)
+{
+    EXPECT_EQ (setposWithPath (pathJson ({ 1, 2, 2, 3 }))->path.size(), 2u);
+    EXPECT_EQ (setposWithPath (pathJson ({ 1, 2, 1.5, 3 }))->path.size(), 2u);
+    EXPECT_EQ (setposWithPath (pathJson ({ 0, 1 }))->path.size(), 0u);
+    EXPECT_EQ (setposWithPath (pathJson ({ 1, 5000 }))->path.size(), 1u);
+    EXPECT_EQ (setposWithPath (pathJson ({ 1, 2, 4096 }))->path.size(), 3u);
+
+    const auto nan = setposWithPath ("[{\"beat\":1,\"azimuth\":1,\"elevation\":1},{\"beat\":\"x\",\"azimuth\":1,\"elevation\":1},"
+                                     "{\"beat\":3,\"azimuth\":1,\"elevation\":1}]");
+    EXPECT_EQ (nan->path.size(), 1u);
+
+    juce::String many = "[";
+    for (int i = 1; i <= 300; ++i)
+        many << (i > 1 ? "," : "") << "{\"beat\":" << i << ",\"azimuth\":0,\"elevation\":0}";
+    EXPECT_EQ (setposWithPath (many + "]")->path.size(), 256u);
+}
+
+TEST (Events, SlotKindsAreFour)
+{
+    EXPECT_EQ (EventList::slotKind (setposAt (0, 1.0)), 0);
+    EXPECT_EQ (EventList::slotKind (resetposAt (0, 1.0)), 0);
+    EXPECT_EQ (EventList::slotKind (shotAt (0, 1.0)), 1);
+    EXPECT_EQ (EventList::slotKind (setwidthAt (0, 1.0)), 2);
+    Event unknown;
+    unknown.type = EventType::unknown;
+    EXPECT_EQ (EventList::slotKind (unknown), 3);
+    EventList list;
+    EXPECT_EQ (list.add (unknown), EventList::Add::added);
+    EXPECT_EQ (list.add (unknown), EventList::Add::added);
+}
+
+TEST (Events, SetwidthAndSetposShareNoSlot)
+{
+    EventList list;
+    EXPECT_EQ (list.add (setposAt (1, 4.0)), EventList::Add::added);
+    EXPECT_EQ (list.add (setwidthAt (1, 4.0)), EventList::Add::added);
+    EXPECT_EQ (list.add (setwidthAt (1, 4.0)), EventList::Add::occupied);
+}

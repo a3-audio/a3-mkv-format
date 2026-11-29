@@ -90,6 +90,8 @@ namespace a3t
             if (name == "shot")     return EventType::shot;
             if (name == "setpos")   return EventType::setpos;
             if (name == "resetpos") return EventType::resetpos;
+            if (name == "setwidth") return EventType::setwidth;
+            if (name == "resetwidth") return EventType::resetwidth;
             return EventType::unknown;
         }
 
@@ -111,6 +113,37 @@ namespace a3t
             return true;
         }
 
+        double clampedWidth (double width) { return std::clamp (width, 0.0, 1.0); }
+
+        // The valid prefix of a path: it ends at the first point that is malformed, not after the one before it, or
+        // beyond maxPathBeats, and at maxPathPoints. Nothing is reordered.
+        template <typename Point, typename ReadPoint>
+        std::vector<Point> readPath (const juce::var& v, ReadPoint readPoint)
+        {
+            std::vector<Point> points;
+            const auto* array = v["path"].getArray();
+            if (array == nullptr)
+                return points;
+            double previous = 0.0;
+            for (const auto& item : *array)
+            {
+                if ((int) points.size() >= maxPathPoints)
+                    break;
+                const auto offset = finiteNumber (item["beat"]);
+                if (! item.isObject() || ! offset)
+                    break;
+                const auto beat = quantised (*offset);
+                if (beat <= previous || beat > maxPathBeats)
+                    break;
+                const auto point = readPoint (item, beat);
+                if (! point)
+                    break;
+                points.push_back (*point);
+                previous = beat;
+            }
+            return points;
+        }
+
         bool readSetpos (const juce::var& v, Event& e)
         {
             const auto azimuth = finiteNumber (v["azimuth"]);
@@ -119,6 +152,28 @@ namespace a3t
                 return false;
             e.azimuth = quantised (*azimuth);
             e.elevation = quantised (*elevation);
+            e.path = readPath<PathPoint> (v, [] (const juce::var& item, double beat) -> std::optional<PathPoint> {
+                const auto az = finiteNumber (item["azimuth"]);
+                const auto el = finiteNumber (item["elevation"]);
+                if (! az || ! el)
+                    return std::nullopt;
+                return PathPoint { beat, quantised (*az), quantised (*el) };
+            });
+            return true;
+        }
+
+        bool readSetwidth (const juce::var& v, Event& e)
+        {
+            const auto width = finiteNumber (v["width"]);
+            if (! width)
+                return false;
+            e.width = clampedWidth (quantised (*width));
+            e.widthPath = readPath<WidthPoint> (v, [] (const juce::var& item, double beat) -> std::optional<WidthPoint> {
+                const auto w = finiteNumber (item["width"]);
+                if (! w)
+                    return std::nullopt;
+                return WidthPoint { beat, clampedWidth (quantised (*w)) };
+            });
             return true;
         }
 
@@ -128,6 +183,7 @@ namespace a3t
             {
                 case EventType::shot:    return readShot (v, e);
                 case EventType::setpos:  return readSetpos (v, e);
+                case EventType::setwidth: return readSetwidth (v, e);
                 default:                 return true;
             }
         }
@@ -142,7 +198,7 @@ namespace a3t
         bool sameSlot (const Event& a, const Event& b)
         {
             const auto kind = EventList::slotKind (a);
-            return kind != 2 && a.stem == b.stem && a.beat == b.beat && kind == EventList::slotKind (b);
+            return kind != 3 && a.stem == b.stem && a.beat == b.beat && kind == EventList::slotKind (b);
         }
     }
 
@@ -154,6 +210,7 @@ namespace a3t
         return a.type == b.type && a.stem == b.stem && a.beat == b.beat && a.active == b.active
             && a.origin == b.origin && a.shape == b.shape && a.bars == b.bars && a.reversed == b.reversed
             && a.speed == b.speed && a.seed == b.seed && a.azimuth == b.azimuth && a.elevation == b.elevation
+            && a.width == b.width && a.path == b.path && a.widthPath == b.widthPath
             && juce::JSON::toString (a.raw, true) == juce::JSON::toString (b.raw, true);
     }
 
@@ -199,14 +256,31 @@ namespace a3t
         return e;
     }
 
+    namespace
+    {
+        template <typename Point, typename WriteValues>
+        juce::var pathVar (const std::vector<Point>& points, WriteValues writeValues)
+        {
+            juce::Array<juce::var> items;
+            for (const auto& point : points)
+            {
+                auto* p = new juce::DynamicObject();
+                p->setProperty ("beat", quantised (point.beatOffset));
+                writeValues (*p, point);
+                items.add (juce::var (p));
+            }
+            return juce::var (items);
+        }
+    }
+
     juce::var toVar (const Event& e)
     {
         if (e.type == EventType::unknown)
             return e.raw;
 
         auto* o = new juce::DynamicObject();
-        const char* const typeName = e.type == EventType::shot ? "shot" : e.type == EventType::setpos ? "setpos" : "resetpos";
-        o->setProperty ("type", typeName);
+        static const char* const typeNames[] = { "shot", "setpos", "resetpos", "setwidth", "resetwidth" };
+        o->setProperty ("type", typeNames[(int) e.type]);
         o->setProperty ("stem", e.stem);
         o->setProperty ("beat", quantised (e.beat));
         if (e.type == EventType::shot)
@@ -221,6 +295,19 @@ namespace a3t
         {
             o->setProperty ("azimuth", quantised (e.azimuth));
             o->setProperty ("elevation", quantised (e.elevation));
+            if (! e.path.empty())
+                o->setProperty ("path", pathVar (e.path, [] (juce::DynamicObject& p, const PathPoint& pt) {
+                    p.setProperty ("azimuth", quantised (pt.azimuth));
+                    p.setProperty ("elevation", quantised (pt.elevation));
+                }));
+        }
+        if (e.type == EventType::setwidth)
+        {
+            o->setProperty ("width", quantised (e.width));
+            if (! e.widthPath.empty())
+                o->setProperty ("path", pathVar (e.widthPath, [] (juce::DynamicObject& p, const WidthPoint& pt) {
+                    p.setProperty ("width", quantised (pt.width));
+                }));
         }
         o->setProperty ("active", e.active);
         o->setProperty ("origin", e.origin == Origin::prepared ? "prepared" : "hand");
@@ -234,7 +321,9 @@ namespace a3t
             case EventType::setpos:
             case EventType::resetpos: return 0;
             case EventType::shot:     return 1;
-            default:                  return 2;
+            case EventType::setwidth:
+            case EventType::resetwidth: return 2;
+            default:                  return 3;
         }
     }
 
