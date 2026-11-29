@@ -70,6 +70,7 @@ namespace a3t
     constexpr int maxScanElements = 262144;     // element headers read in all
     constexpr int maxScanAttachments = 32;
     constexpr int maxScanNameBytes = 1024;      // a longer attachment name is held to the cap for any other attachment
+    constexpr int maxEbmlHeaderBytes = 4096;    // the EBML header libav and mkvmerge write is about 40 bytes
 
     // A cluster, and in a cluster of unknown size a block: libav reads a block into memory whole when the audio is
     // read, after the open budget is lifted, and decoding it costs about seven times its size at once (the packet,

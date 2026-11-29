@@ -104,6 +104,10 @@ namespace
             const auto first = header (0);
             if (! first || first->id != idEbml || first->unknownSize)
                 return std::nullopt;
+            // The one place before the segment (a cue position can wrap to it): the real header is about 40 bytes.
+            if (first->size > maxEbmlHeaderBytes)
+                return damage ("an EBML header of " + juce::String (first->size) + " bytes; the cap is "
+                               + juce::String (maxEbmlHeaderBytes));
             auto pos = first->end();
             const auto segment = header (pos);
             if (! segment || segment->id != idSegment)
@@ -311,9 +315,13 @@ namespace
                 if (positions.id != idCueTrackPositions)
                     return;
                 forEachChild (positions, [this] (const Header& field) {
-                    if (field.id == idCueClusterPosition)
-                        if (const auto value = unsignedAt (field))
-                            cuePositions.push_back (segmentStart + (juce::int64) std::min<juce::uint64> (*value, (juce::uint64) length));
+                    if (field.id != idCueClusterPosition)
+                        return;
+                    // As libav computes it: added to the segment start as uint64, so a large value wraps to a
+                    // position before the segment. Only a position outside the file is one libav cannot seek to.
+                    if (const auto value = unsignedAt (field))
+                        if (const auto pos = (juce::int64) ((juce::uint64) segmentStart + *value); pos >= 0 && pos < length)
+                            cuePositions.push_back (pos);
                 });
             });
         }
@@ -321,7 +329,9 @@ namespace
         std::optional<juce::uint64> unsignedAt (const Header& field)
         {
             unsigned char b[8] {};
-            if (field.size < 1 || field.size > 8 || window.read (field.dataStart, b, (size_t) field.size) != (size_t) field.size)
+            if (field.size == 0)
+                return 0;   // libav reads an empty unsigned integer as 0
+            if (field.size > 8 || window.read (field.dataStart, b, (size_t) field.size) != (size_t) field.size)
                 return std::nullopt;
             juce::uint64 value = 0;
             for (int i = 0; i < (int) field.size; ++i)

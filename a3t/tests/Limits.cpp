@@ -1288,3 +1288,52 @@ TEST (Limits, TheDecoderRefusesADeclaredLengthPastTheCap)
     ASSERT_TRUE (file.replaceWithData (b.data(), b.size()));
     EXPECT_EQ (TrackDecoder::open (file, 0), nullptr);
 }
+
+// ---- fourth round: a Cue position as libav computes it, and the packet cap ----
+
+namespace
+{
+    // An EBML header whose payload ends in a Void of `voidBytes` (where a cluster could hide before the segment).
+    std::string ebmlHeaderWithVoid (size_t voidBytes)
+    {
+        const auto fields = element ({ 0x42, 0x82 }, "matroska");
+        const auto voidElement = element ({ 0xec }, std::string (voidBytes, '\0'));
+        return element ({ 0x1a, 0x45, 0xdf, 0xa3 }, fields + voidElement);
+    }
+}
+
+// The reviewer's I-3: libav adds a CueClusterPosition to the segment start as uint64, so a value of
+// 2^64 - segmentStart + X lands on X, before the segment. The scan computes it the same way: X is no walked cluster.
+TEST (Limits, ACuePositionThatWrapsIsCheckedWhereLibavLands)
+{
+    TempDir t;
+    const auto ebml = ebmlHeaderWithVoid (200);
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 });
+    const auto segmentStart = (juce::uint64) (ebml.size() + segment.size());
+    const auto hiddenAt = (juce::uint64) ebml.size() - 100;   // inside the EBML header's Void
+    const auto cues = cuesTo (~(juce::uint64) 0 - segmentStart + 1 + hiddenAt);
+    auto sizes = scanContainer (written (t, ebml + segment + cues + smallCluster()));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("cue")) << sizes->structureProblem;
+
+    // A position of size 0 is 0, the segment start (as libav reads it): no cluster starts there either.
+    const auto zero = element ({ 0x1c, 0x53, 0xbb, 0x6b }, element ({ 0xbb }, uintElement ({ 0xb3 }, 0)
+                                                                + element ({ 0xb7 }, uintElement ({ 0xf7 }, 1) + element ({ 0xf1 }, ""))));
+    sizes = scanContainer (written (t, ebmlHeader() + segment + zero + smallCluster()));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("cue")) << sizes->structureProblem;
+}
+
+// The only place before the segment is the EBML header; the real one is about 40 bytes.
+TEST (Limits, AnEbmlHeaderAboveFourKibIsRefused)
+{
+    TempDir t;
+    const auto segment = unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + smallCluster();
+    auto sizes = scanContainer (written (t, ebmlHeaderWithVoid (5000) + segment));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.contains ("EBML header")) << sizes->structureProblem;
+    sizes = scanContainer (written (t, ebmlHeaderWithVoid (1000) + segment));
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_TRUE (sizes->structureProblem.isEmpty()) << sizes->structureProblem;
+}
+
