@@ -248,7 +248,7 @@ read-only file descriptor:
    `openBudgetBytes` before the first audio: the metadata cap, 1 MiB for `find_stream_info` and 1 MiB for what
    lies between (element headers, padding, the first cluster headers, a 64 KiB read buffer read ahead), 20 + 1 + 1
    MiB = 23068672 bytes; it never reads past the size the file had when it was opened. Whatever the scan misses,
-   libav cannot load more than that. A file the writer makes needs about 1.7 MB, a file with its metadata at the
+   libav cannot read more than that while it opens the file. A file the writer makes needs about 1.7 MB, a file with its metadata at the
    cap opens.
 3. *The audio.* The budget ends with the open; after it libav reads one block at a time, each whole, and decoding a
    block costs about seven times its size at once (packet, decoded frame, TrackDecoder's float copy). The scan reads
@@ -258,7 +258,18 @@ read-only file descriptor:
    file); libav's muxer closes a cluster at 5 MiB. The first cluster is read while the file is opened, so its blocks
    are held to the open budget (22 MiB), whatever their cap. Every CueClusterPosition must be the start of a cluster
    the scan walked (`a cue points to 0x..., where no cluster the scan walked starts`): libav seeks to whatever a Cue
-   names, and a cluster hidden in a Void or inside another block would otherwise escape the cap. A file with more than 262144 clusters and other elements is refused as `the file has
+   names, and a cluster hidden in a Void or inside another block would otherwise escape the cap. The position is
+   computed as libav computes it (added to the segment start as an unsigned 64-bit number, so it can wrap to before
+   the segment), and the EBML header, the only place before the segment, may not exceed 4 KiB.
+
+   What the scan bounds is what it walks. After an error inside a block libav resynchronises byte by byte and can
+   read a cluster the scan never saw, with a block up to libav's own cap of 256 MiB; the scan does not try to model
+   libav's parser. The bound for decoding is the packet cap: every reader (`TrackDecoder`, the frame counts, the
+   rewrites' packet copy) refuses a packet above 8 MiB before it decodes or copies it, so what remains is the packet
+   libav already holds (measured on a 200 MiB hidden block: about 240 MB for the process, against 1.06 GB when it was
+   decoded). Only a process with a memory limit bounds that last packet too.
+
+   A file with more than 262144 clusters and other elements is refused as `the file has
    more than 262144 clusters and other elements; the cap is 262144 (remux it with larger clusters, as the a3t
    writer makes them)`, which is a limit, not damage.
 

@@ -52,9 +52,15 @@ enum class Input { a3mkv, byName };
 // Opens a container and reads its stream info; empty on failure, and `refusal` says why when a limit refused it.
 // The file is opened once, read-only; the container scan (checkContainerSizes) and libav read that one descriptor.
 // libav reads through a counting reader that ends the open once it has read openBudgetBytes (Limits.h) before the
-// first audio, so whatever the scan missed, libav cannot load more than that; reads stop at the size the file had
-// when it was opened. After the open the budget is lifted for the audio.
+// first audio, so whatever the scan missed, libav cannot read more than that while it opens the file; reads stop at
+// the size the file had when it was opened. After the open the budget is lifted for the audio (packetTooLarge bounds
+// what a reader decodes from it).
 Format openFormat (const juce::File& file, juce::String* refusal = nullptr, Input input = Input::byName);
+
+// A packet larger than any cluster a reader takes (maxClusterBytes). libav's resynchronisation after a damaged block
+// can read a cluster the container scan never walked, so every reader refuses such a packet before it decodes or
+// copies it: what is left is the packet libav already holds, at most its own 256 MiB binary-element cap.
+inline bool packetTooLarge (const AVPacket& packet) { return (juce::int64) packet.size > maxClusterBytes; }
 
 // Why openFormat refuses the file (empty if it opens): for an error message after another reader failed on it.
 juce::String whyNotOpened (const juce::File& file, Input input = Input::byName);

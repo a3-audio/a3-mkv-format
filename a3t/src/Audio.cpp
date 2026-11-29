@@ -129,6 +129,8 @@ namespace
         while (packet != nullptr && av_read_frame (format.get(), packet.get()) >= 0)
         {
             const auto ours = packet->stream_index == index;
+            if (ours && av::packetTooLarge (*packet))
+                return std::nullopt;   // refused, not decoded either
             const auto frames = ours ? framesInPacket (parameters, *packet) : std::optional<int> (0);
             av_packet_unref (packet.get());
             if (! frames)
@@ -334,6 +336,12 @@ struct TrackDecoder::Impl
         while (av_read_frame (format.get(), packet.get()) >= 0)
         {
             const auto mine = packet->stream_index == streamIndex;
+            if (mine && av::packetTooLarge (*packet))
+            {
+                av_packet_unref (packet.get());
+                failed = true;
+                return false;
+            }
             const auto sent = mine && avcodec_send_packet (codec.get(), packet.get()) >= 0;
             av_packet_unref (packet.get());
             if (! sent)

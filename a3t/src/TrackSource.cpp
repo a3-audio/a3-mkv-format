@@ -60,6 +60,12 @@ namespace
                     av_packet_unref (packet.get());
                     continue;
                 }
+                if (av::packetTooLarge (*packet))
+                {
+                    av_packet_unref (packet.get());
+                    broken = true;
+                    return false;
+                }
                 av_packet_move_ref (&out, packet.get());
                 stamp (out);
                 return true;

@@ -1337,3 +1337,60 @@ TEST (Limits, AnEbmlHeaderAboveFourKibIsRefused)
     EXPECT_TRUE (sizes->structureProblem.isEmpty()) << sizes->structureProblem;
 }
 
+namespace
+{
+    // The reviewer's b3 at a smaller scale: a clean known-size cluster whose second SimpleBlock names track 2 (there
+    // is none), so libav resyncs inside it and finds a cluster hidden in that block's payload; the hidden block
+    // claims three times the cluster cap and runs on over the following legitimate 7 MiB clusters.
+    juce::File resyncFile (const juce::File& dir)
+    {
+        const auto info = element ({ 0x15, 0x49, 0xa9, 0x66 }, uintElement ({ 0x2a, 0xd7, 0xb1 }, 1000000));
+        const auto audio = element ({ 0xe1 }, element ({ 0xb5 }, std::string ("\x40\xe5\x88\x80\x00\x00\x00\x00", 8))
+                                                  + uintElement ({ 0x9f }, 1) + uintElement ({ 0x62, 0x64 }, 8));
+        const auto tracks = element ({ 0x16, 0x54, 0xae, 0x6b }, element ({ 0xae }, uintElement ({ 0xd7 }, 1) + uintElement ({ 0x73, 0xc5 }, 1)
+                                                                                + uintElement ({ 0x83 }, 2) + element ({ 0x86 }, "A_PCM/INT/LIT") + audio));
+        const auto block = [] (char track, const std::string& data) {
+            return element ({ 0xa3 }, std::string (1, track) + std::string ("\x00\x00\x80", 3) + data);
+        };
+        const auto cluster = [&] (int ms, const std::string& blocks) {
+            return element ({ 0x1f, 0x43, 0xb6, 0x75 }, uintElement ({ 0xe7 }, (juce::uint64) ms) + blocks);
+        };
+        const auto hiddenBlock = (juce::uint64) maxClusterBytes * 3;
+        const auto hidden = unknownSize ({ 0x1f, 0x43, 0xb6, 0x75 }) + uintElement ({ 0xe7 }, 2000)
+                            + header ({ 0xa3 }, hiddenBlock) + std::string ("\x81\x00\x00\x80", 4);
+        std::string bytes = ebmlHeader() + unknownSize ({ 0x18, 0x53, 0x80, 0x67 }) + info + tracks
+                            + cluster (0, block ('\x81', std::string (44100, '\x80')))
+                            + cluster (1000, block ('\x81', std::string (44100, '\x80')) + block ('\x82', std::string (16, '\x80') + hidden + std::string (16, '\x80')));
+        for (int k = 0; k < 4; ++k)
+            bytes += cluster (3000 + k * 166000, block ('\x81', std::string (7 * (size_t) mebibyte, '\x80')));
+        const auto file = dir.getChildFile ("resync.mkv");
+        EXPECT_TRUE (file.replaceWithData (bytes.data(), bytes.size()));
+        return file;
+    }
+}
+
+// The reviewer's I-4: after a block error libav resyncs byte by byte and can read a cluster the scan never walked.
+// The scan cannot model that; the bound is that no reader decodes or copies a packet above maxClusterBytes.
+TEST (Limits, NoReaderDecodesAPacketAboveTheClusterCap)
+{
+    TempDir t;
+    const auto file = resyncFile (t.dir);
+    EXPECT_FALSE (countFramesQuickly (file, 0).has_value());
+    EXPECT_FALSE (countFrames (file, 0).has_value());
+    if (auto decoder = TrackDecoder::open (file, 0))
+    {
+        decoder->seek (88200);
+        std::vector<float> buffer (4096);
+        float* planes[] = { buffer.data() };
+        for (int i = 0; i < 4096 && decoder->read (planes, 4096) > 0; ++i) {}
+        EXPECT_TRUE (decoder->failed());
+    }
+    const auto baseline = baselinePeakKb (t);
+    for (const auto* command : { "info", "verify" })
+    {
+        const auto m = runMeasured (t, { command, file.getFullPathName() });
+        EXPECT_GT (m.peakKb, 0);
+        // libav still allocates the raw packet (here up to the 24 MiB the block claims); nothing is decoded from it.
+        EXPECT_LT (m.peakKb, baseline + 48 * 1024) << command << " peaked at " << m.peakKb << " KB";
+    }
+}

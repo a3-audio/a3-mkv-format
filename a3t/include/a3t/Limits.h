@@ -78,6 +78,11 @@ namespace a3t
     // The library's largest cluster is 1011053 bytes (204 files, at most 733 clusters a file) and libav's muxer
     // closes one at 5 MiB: 8 MiB is eight times the library's largest and keeps a decoder at about 60 MB more.
     // Every Cue has to name a cluster the scan walked, so a seek cannot reach one it did not check.
+    // What this bounds is what the scan walks. libav, after an error inside a block, resynchronises byte by byte and
+    // can read a cluster the scan never saw, with a block up to its own 256 MiB binary-element cap; the scan does not
+    // model that parser. The bound for decoding is that every reader refuses a packet above this cap before it
+    // decodes or copies it (av::packetTooLarge): the packet libav already holds is what remains (a 200 MiB hidden
+    // block: about 240 MB for the process, against 1.06 GB when it was decoded).
     constexpr juce::int64 maxClusterBytes = 8 * mebibyte;
 
     // What a container scan found: each attachment's declared size, in file order, the metadata total, and why the
