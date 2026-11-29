@@ -1085,3 +1085,30 @@ TEST (Limits, TheWriterSaysWhyItCannotReadASource)
     EXPECT_TRUE (result.error.contains ("before the first audio")) << result.error;
 }
 
+// ---- counting frames: bounded, and without decoding where the codec allows ----
+
+// The count by packet headers (FLAC) and sizes (PCM) is the decoder's count, to the frame.
+TEST (Limits, TheQuickCountIsTheDecodersCount)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 4, false, 44100 * 3 + 777);
+    for (int track = 0; track <= 4; ++track)
+    {
+        const auto decoded = countFrames (file, track);
+        ASSERT_TRUE (decoded.has_value()) << track;
+        EXPECT_EQ (countFramesQuickly (file, track), decoded) << track;
+    }
+}
+
+// Past the cap a count gives up (nullopt), whether it decodes or reads headers; the default cap is six hours.
+TEST (Limits, ACountStopsAtItsCap)
+{
+    TempDir t;
+    const auto file = writeTestA3mkv (t.dir, 1, false, 20000);
+    EXPECT_EQ (countFramesUpTo (file, 1, 20000), std::optional<juce::int64> (20000));
+    EXPECT_FALSE (countFramesUpTo (file, 1, 19999).has_value());
+    EXPECT_EQ (countFramesQuickly (file, 1, 20000), std::optional<juce::int64> (20000));
+    EXPECT_FALSE (countFramesQuickly (file, 1, 19999).has_value());
+    EXPECT_FALSE (countFramesQuickly (file, 0, 19999).has_value());   // the PCM track 0
+    EXPECT_EQ (maxCountedSeconds, 6 * 60 * 60);
+}

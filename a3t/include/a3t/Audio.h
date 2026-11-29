@@ -19,8 +19,19 @@ struct SourceInfo
 // The audioTrack-th audio stream (0-based among audio streams only); nullopt if unreadable.
 std::optional<SourceInfo> probeAudio (const juce::File&, int audioTrack = 0);
 
-// The exact number of frames, by decoding the stream (declared durations can be rounded).
+// A count gives up past six hours of audio: silence compresses so well that a small file could otherwise keep a
+// count busy for minutes (one hour of silent FLAC is 3.5 MB and took 3 s to decode).
+constexpr int maxCountedSeconds = 6 * 60 * 60;
+
+// The exact number of frames, by decoding the stream (declared durations can be rounded); nothing past
+// maxCountedSeconds at the stream's rate, or past `maxFrames`.
 std::optional<juce::int64> countFrames (const juce::File&, int audioTrack = 0);
+std::optional<juce::int64> countFramesUpTo (const juce::File&, int audioTrack, juce::int64 maxFrames);
+
+// The same number without decoding where the codec allows it: FLAC from each frame header's block size, PCM from the
+// packet sizes (the file is read, not decoded); any other codec is decoded as countFrames does. Nothing past the cap
+// (maxCountedSeconds, or `maxFrames` when given).
+std::optional<juce::int64> countFramesQuickly (const juce::File&, int audioTrack = 0, juce::int64 maxFrames = -1);
 
 // Decodes one audio stream to planar float at the stream's own rate and channel count.
 class TrackDecoder

@@ -10,6 +10,83 @@ namespace a3t
 {
 namespace
 {
+    juce::int64 defaultCap (int rate) { return (juce::int64) maxCountedSeconds * std::max (rate, 1); }
+
+    // The block size in a FLAC frame header (each packet of a FLAC stream holds one frame); 0 if it is not one.
+    int flacBlockSize (const uint8_t* d, int size)
+    {
+        if (size < 6 || d[0] != 0xff || (d[1] & 0xfe) != 0xf8)
+            return 0;
+        int numberBytes = 1;   // the frame or sample number, UTF-8 coded, from byte 4
+        if ((d[4] & 0x80) != 0)
+        {
+            numberBytes = 0;
+            for (auto b = d[4]; (b & 0x80) != 0; b = (uint8_t) (b << 1))
+                ++numberBytes;
+            if (numberBytes < 2 || numberBytes > 7)
+                return 0;
+        }
+        const auto at = 4 + numberBytes;
+        const int code = d[2] >> 4;
+        if (code == 1) return 192;
+        if (code >= 2 && code <= 5) return 576 << (code - 2);
+        if (code == 6) return at < size ? d[at] + 1 : 0;
+        if (code == 7) return at + 1 < size ? ((d[at] << 8) | d[at + 1]) + 1 : 0;
+        if (code >= 8) return 256 << (code - 8);
+        return 0;
+    }
+
+    // Frames in one packet, read from its header or size; nothing for a codec that has to be decoded.
+    std::optional<int> framesInPacket (const AVCodecParameters& p, const AVPacket& packet)
+    {
+        if (p.codec_id == AV_CODEC_ID_FLAC)
+        {
+            const auto n = flacBlockSize (packet.data, packet.size);
+            return n > 0 ? std::optional<int> (n) : std::nullopt;
+        }
+        const auto bits = av_get_exact_bits_per_sample (p.codec_id);
+        const auto pcm = avcodec_descriptor_get (p.codec_id) != nullptr
+                         && juce::String (avcodec_descriptor_get (p.codec_id)->name).startsWith ("pcm_");
+        const auto frameBytes = bits * p.ch_layout.nb_channels / 8;
+        if (! pcm || bits <= 0 || bits % 8 != 0 || frameBytes <= 0 || packet.size % frameBytes != 0)
+            return std::nullopt;
+        return packet.size / frameBytes;
+    }
+
+    // The frame count from packet headers or sizes; `needsDecoding` when the codec (or a packet) does not tell.
+    std::optional<juce::int64> countByPackets (const juce::File& file, int audioTrack, juce::int64 maxFrames,
+                                               bool& needsDecoding)
+    {
+        needsDecoding = false;
+        const auto format = av::openFormat (file);
+        if (format == nullptr)
+            return std::nullopt;
+        const auto index = av::audioStreamIndex (*format, audioTrack);
+        if (index < 0)
+            return std::nullopt;
+        for (unsigned i = 0; i < format->nb_streams; ++i)
+            format->streams[i]->discard = (int) i == index ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        const auto& parameters = *format->streams[index]->codecpar;
+        if (maxFrames < 0)
+            maxFrames = defaultCap (parameters.sample_rate);
+        av::Packet packet { av_packet_alloc() };
+        juce::int64 total = 0;
+        while (packet != nullptr && av_read_frame (format.get(), packet.get()) >= 0)
+        {
+            const auto ours = packet->stream_index == index;
+            const auto frames = ours ? framesInPacket (parameters, *packet) : std::optional<int> (0);
+            av_packet_unref (packet.get());
+            if (! frames)
+            {
+                needsDecoding = true;
+                return std::nullopt;
+            }
+            if ((total += *frames) > maxFrames)
+                return std::nullopt;
+        }
+        return total;
+    }
+
     int bitDepthOf (const AVCodecParameters& p)
     {
         if (p.bits_per_raw_sample > 0)
@@ -254,7 +331,8 @@ struct TrackDecoder::Impl
         return n;
     }
 
-    juce::int64 countFrames()
+    // Decodes to the end; -1 past `maxFrames`.
+    juce::int64 countFrames (juce::int64 maxFrames)
     {
         juce::int64 total = 0;
         std::vector<std::vector<float>> block ((size_t) numChannels, std::vector<float> (4096));
@@ -262,7 +340,8 @@ struct TrackDecoder::Impl
         for (auto& b : block)
             planes.push_back (b.data());
         for (int n; (n = read (planes.data(), 4096)) > 0;)
-            total += n;
+            if ((total += n) > maxFrames)
+                return -1;
         return total;
     }
 };
@@ -276,11 +355,18 @@ std::unique_ptr<TrackDecoder> TrackDecoder::open (const juce::File& file, int au
     if (! impl->init (file, audioTrack))
         return nullptr;
     std::unique_ptr<TrackDecoder> decoder (new TrackDecoder (std::move (impl)));
-    // A container that does not state its length (some raw PCM): count it, then go back to the start.
+    // A container that does not state its length (some raw PCM): count it (by headers where the codec allows,
+    // else by decoding, then back to the start); past the cap the file is not opened.
     if (decoder->impl->length <= 0)
     {
-        decoder->impl->length = decoder->impl->countFrames();
-        if (! decoder->seek (0))
+        bool needsDecoding = false;
+        const auto counted = countByPackets (file, audioTrack, -1, needsDecoding);
+        if (counted)
+            decoder->impl->length = *counted;
+        else if (! needsDecoding)
+            return nullptr;   // unreadable, or past the cap
+        else if ((decoder->impl->length = decoder->impl->countFrames (defaultCap (decoder->impl->rate))) < 0
+                 || ! decoder->seek (0))
             return nullptr;
     }
     return decoder;
@@ -296,8 +382,17 @@ int TrackDecoder::read (float* const* channelData, int numFrames) { return impl-
 
 std::optional<juce::int64> countFrames (const juce::File& file, int audioTrack)
 {
+    return countFramesUpTo (file, audioTrack, -1);
+}
+
+std::optional<juce::int64> countFramesUpTo (const juce::File& file, int audioTrack, juce::int64 maxFrames)
+{
     const auto decoder = TrackDecoder::open (file, audioTrack);
     if (decoder == nullptr)
+        return std::nullopt;
+    if (maxFrames < 0)
+        maxFrames = defaultCap (decoder->sampleRate());
+    if (decoder->lengthFrames() > maxFrames + decoder->sampleRate())   // a declared length far past the cap
         return std::nullopt;
     std::vector<std::vector<float>> block ((size_t) decoder->channels(), std::vector<float> (4096));
     std::vector<float*> planes;
@@ -305,10 +400,18 @@ std::optional<juce::int64> countFrames (const juce::File& file, int audioTrack)
         planes.push_back (b.data());
     juce::int64 total = 0;
     for (int n; (n = decoder->read (planes.data(), 4096)) > 0;)
-        total += n;
+        if ((total += n) > maxFrames)
+            return std::nullopt;
     if (decoder->failed())
         return std::nullopt;
     return total;
+}
+
+std::optional<juce::int64> countFramesQuickly (const juce::File& file, int audioTrack, juce::int64 maxFrames)
+{
+    bool needsDecoding = false;
+    const auto counted = countByPackets (file, audioTrack, maxFrames, needsDecoding);
+    return needsDecoding ? countFramesUpTo (file, audioTrack, maxFrames) : counted;
 }
 
 std::optional<SourceInfo> probeAudio (const juce::File& file, int audioTrack)

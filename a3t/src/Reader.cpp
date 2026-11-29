@@ -79,7 +79,7 @@ namespace a3t
             // Closed before a count opens the file again: libav holds the attachments once per open.
             format.reset();
             if (result.layout.lengthFrames == 0)
-                result.layout.lengthFrames = countFrames (file, 0).value_or (declared);
+                result.layout.lengthFrames = countFramesQuickly (file, 0).value_or (declared);
         }
         catch (...)
         {
