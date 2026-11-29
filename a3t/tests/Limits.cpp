@@ -188,7 +188,7 @@ TEST (Limits, TheCapsCoverWhatTheFormatAllows)
     EXPECT_EQ (maxSectionsBytes, 32 + (juce::int64) maxSectionFrames * 32);
     // A waveform at its cap, two hours of sections at 180 BPM, the largest legitimate a3t.json and a cover at its cap.
     EXPECT_GE (maxContainerMetadataBytes, maxWaveformBytes + (32 + 21600 * 32) + 2035730 + maxOtherAttachmentBytes);
-    EXPECT_EQ (openBudgetBytes, maxContainerMetadataBytes + openProbeBytes + 2 * 64 * 1024);
+    EXPECT_EQ (openBudgetBytes, 23068672);
     EXPECT_EQ (attachmentCap ("a3t.json"), maxJsonBytes);
     EXPECT_EQ (attachmentCap (waveformAttachment), maxWaveformBytes);
     EXPECT_EQ (attachmentCap (sectionsAttachment), maxSectionsBytes);
@@ -511,6 +511,25 @@ TEST (Limits, AFileAtTheCapsOpensWithinItsMemoryBudget)
     ASSERT_EQ (m.exitCode, 0) << m.err;
     EXPECT_GT (m.peakKb, 0);
     EXPECT_LT (m.peakKb, 150 * 1024) << "a3t info peaked at " << m.peakKb << " KB";
+}
+
+// A file with its metadata right at the cap opens: the budget has room for what libav reads besides it.
+TEST (Limits, AFileWithItsMetadataAtTheCapOpens)
+{
+    TempDir t;
+    const auto json = jsonOfSize (1000000);
+    const auto fixed = (juce::int64) json.size() + maxWaveformBytes + maxOtherAttachmentBytes;
+    const auto sectionFrames = (int) ((maxContainerMetadataBytes - 16 * 1024 - fixed - 32) / 32);
+    const auto file = writeRawA3mkv (t.dir, "atcap.a3mkv", { { "a3t.json", blockOf (json), false },
+                                                             { waveformAttachment, waveformOfSize (maxWaveformBytes), false },
+                                                             { sectionsAttachment, encodeSectionFeatures (testFeatures (sectionFrames, 0.0, 0.01)), false },
+                                                             { "cover.jpg", zeros (maxOtherAttachmentBytes), false } });
+    const auto sizes = scanContainer (file);
+    ASSERT_TRUE (sizes.has_value());
+    EXPECT_GT (sizes->metadataBytes, maxContainerMetadataBytes - 64 * 1024);
+    EXPECT_LE (sizes->metadataBytes, maxContainerMetadataBytes);
+    const auto opened = openTrack (file);
+    EXPECT_EQ (opened.status, Status::ok) << opened.error;
 }
 
 TEST (Limits, SectionsAtTheFormatsMaximumReadAndOneByteMoreIsRefused)

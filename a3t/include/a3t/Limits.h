@@ -39,16 +39,18 @@ namespace a3t
 
     // Everything libav reads into memory at open, summed: every top-level element of the file but the clusters
     // (the audio) and Void padding, so the attachments, tags, chapters, track headers and cues together. It covers a
-    // waveform at its cap, a two-hour sections.bin, the largest legitimate a3t.json and a cover at its cap (18.7 MiB).
+    // waveform at its cap, a two-hour sections.bin, the largest legitimate a3t.json and a cover at its cap (19504178 bytes, 18.6 MiB).
     constexpr juce::int64 maxContainerMetadataBytes = 20 * mebibyte;
     static_assert (maxContainerMetadataBytes >= maxWaveformBytes + 691232 + 2035730 + maxOtherAttachmentBytes);
 
     // What libav may read while it opens a file (avformat_open_input and avformat_find_stream_info), counted on the
     // descriptor it reads: the metadata cap, what find_stream_info may read of the audio (its probesize; a file
-    // the writer made needs 1.7 MB in all), and two read buffers of slack. Past it the open fails, whatever the
-    // scan said. The audio after the open is not counted.
+    // the writer made needs 1.7 MB in all), and 1 MiB for what lies between (element headers, Void padding, the
+    // first cluster headers, a 64 KiB read buffer read ahead): 20 + 1 + 1 MiB = 23068672 bytes. Past it the open
+    // fails, whatever the scan said. The audio after the open is not counted.
     constexpr juce::int64 openProbeBytes = 1 * mebibyte;
-    constexpr juce::int64 openBudgetBytes = maxContainerMetadataBytes + openProbeBytes + 2 * 64 * 1024;
+    constexpr juce::int64 openSlackBytes = 1 * mebibyte;
+    constexpr juce::int64 openBudgetBytes = maxContainerMetadataBytes + openProbeBytes + openSlackBytes;
     constexpr int maxOpenStreams = 64;                // 17 audio tracks and maxScanAttachments, with room
 
     // a3t.json's structure, counted before JUCE parses it (it costs memory per value and, for a key it has not

@@ -239,17 +239,44 @@ read-only file descriptor:
    SeekHead points to. Sizes count as declared, whether or not the file holds that many bytes. It does not guess
    where libav would resynchronise after damage; it refuses a structure it cannot vouch for (an element that
    overruns its parent, an unreadable or unknown-size header, data after the segment), and its own work is bounded
-   (64 top-level elements as in libav, 262144 headers, 32 attachments). A file cut short inside its last element is
-   fine. An attachment's name is read as libav stores it, up to the first NUL; a name longer than 1024 bytes is not
+   (64 top-level elements as in libav, 262144 headers, 32 attachments, 256 seek entries, read through one 16 KiB
+   window). A file cut short inside its last element is fine. An attachment with two `FileData` elements counts
+   the larger. An attachment's name is read as libav stores it, up to the first NUL; a name longer than 1024 bytes is not
    one a3t knows and is held to the cap for other attachments, which is never larger than the cap of the name
    libav reports.
 2. *The open budget.* libav reads the file through a counting reader that ends the open once it has read
-   `openBudgetBytes` (the metadata cap, 1 MiB for `find_stream_info`, 128 KiB of read buffers: 22151168 bytes)
-   before the first audio, and never past the size the file had when it was opened. Whatever the scan misses, libav
-   cannot load more than that. A file the writer makes needs about 1.7 MB.
+   `openBudgetBytes` before the first audio: the metadata cap, 1 MiB for `find_stream_info` and 1 MiB for what
+   lies between (element headers, padding, the first cluster headers, a 64 KiB read buffer read ahead), 20 + 1 + 1
+   MiB = 23068672 bytes; it never reads past the size the file had when it was opened. Whatever the scan misses,
+   libav cannot load more than that. A file the writer makes needs about 1.7 MB, a file with its metadata at the
+   cap opens.
+3. *The audio.* The budget ends with the open; after it libav reads one block at a time, each whole. The scan reads
+   every cluster header anyway, so a cluster above 32 MiB (in a cluster of unknown size, a block above it) refuses
+   the file: `a cluster at 0x... is N bytes; the cap is 33554432 (remux the file with smaller clusters)`. The
+   library's largest cluster is 1011053 bytes (204 files, at most 733 clusters a file); libav's muxer closes a
+   cluster at 5 MiB or 5 s. A file with more than 262144 clusters and other elements is refused as `the file has
+   more than 262144 clusters and other elements; the cap is 262144 (remux it with larger clusters, as the a3t
+   writer makes them)`, which is a limit, not damage.
+
+**What the scan costs.** The scan reads every cluster header, one small read per cluster (a library file has 300 to
+733 clusters). From the page cache that is under 1 ms; from a cold rotating disk it is one seek per cluster: 1 to 6 s
+per file measured on the library's USB disk (NTFS through FUSE) while another job was writing to it, the first open
+of a file only, since the headers stay cached for the next opens (StemDeck opens a file once per stem).
+`posix_fadvise` (SEQUENTIAL, RANDOM, WILLNEED) made no measurable difference there (1.8 to 6.1 s either way), so it is
+not used. A deck that loads from such a disk pays this once per track, on top of reading the audio.
 
 A reader takes the file as Matroska only (so does any open of a file named `*.a3mkv`): an MP4 renamed to `.a3mkv` is
-refused before libav reads it. The writer's source audio is still probed, under the same budget.
+refused before libav reads it. The writer's source audio is probed among the audio demuxers a3t takes (wav, w64,
+flac, mp3, mov for MP4/M4A/ALAC, matroska, ogg, aiff, aac) under the same budget; no demuxer may open another file
+(an ffconcat list or an HLS playlist named `.wav` is refused), and a source that is refused says why (`cannot read
+Original: ... (libav read N bytes before the first audio; ...)`).
+
+**Counting frames.** A file whose a3t.json does not give its length is counted: FLAC from each frame's header, PCM
+from the packet sizes, anything else by decoding (`countFramesQuickly`; on the library the count is the decoder's to
+the frame). A count gives up past six hours of audio, and a file whose container says it is longer is not opened:
+silence compresses so well that one hour of silent FLAC is 3.5 MB, and decoding it took 3 s (now 0.17 s by headers).
+`verify` still decodes every track, which checks the audio as well as its length, bounded by the same six hours; on
+a cold disk it reads the whole file (4 to 5 s for a library file).
 
 | Attachment | Cap | Why |
 |---|---|---|
@@ -257,7 +284,7 @@ refused before libav reads it. The writer's source audio is still probed, under 
 | `waveform.bin` | 12 MiB (12582912 bytes) | 150 columns per second (the suggested rate) for the original and four stems over two hours: 16 + 5 x 150 x 7200 x 2 = 10800016 bytes, plus a sixth. More tracks or columns fit for proportionally shorter tracks: 17 tracks at 150 columns per second up to 41 minutes. |
 | `sections.bin` | 5760032 bytes | The format's own maximum: 32 + 180000 frames x 32 (two hours at 180 BPM need 691232). |
 | any other (`cover.jpg`, `cover.png`, unknown) | 4 MiB | A cover is rarely above 1 MB. |
-| all of the file's metadata together | 20 MiB | Every top-level element libav reads at open (attachments, tags, chapters, track headers, cues), the audio clusters excepted. It covers a waveform at its cap, two hours of sections, the largest legitimate a3t.json and a cover at its cap (18.7 MiB), and keeps one open under about 140 MB (measured: 129 MB for `a3t info` on such a file). |
+| all of the file's metadata together | 20 MiB | Every top-level element libav reads at open (attachments, tags, chapters, track headers, cues), the audio clusters excepted. It covers a waveform at its cap, two hours of sections, the largest legitimate a3t.json and a cover at its cap (19504178 bytes, 18.6 MiB), and keeps one open under about 140 MB (measured: 129 MB for `a3t info` on such a file). |
 
 A set longer than about 2 h 19 min with the original and four stems (a recorded DJ mix) has a waveform above the cap
 at 150 columns per second. Write its waveform at fewer columns per second (75 doubles the length that fits), or leave
