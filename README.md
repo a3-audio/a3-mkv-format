@@ -290,11 +290,18 @@ Original: ... (libav read N bytes before the first audio; ...)`).
 each frame's header, but only a frame whose header CRC-8 holds, whose block size is within STREAMINFO's largest and
 whose packet holds exactly that frame (its CRC-16 holds, no second frame inside); PCM from the packet sizes;
 anything else, and any FLAC packet that does not check out, by decoding. On the library the count is the decoder's to
-the frame. A count gives up past six hours of audio, and neither `openTrack` nor `TrackDecoder::open` opens a file
+the frame; for a crafted file it is only bounded (see below). A count gives up past six hours of audio, and neither `openTrack` nor `TrackDecoder::open` opens a file
 whose container says it is longer. The fast count is for FLAC and PCM only: one hour of silent FLAC (3.5 MB) took
 3 s to decode and 0.17 s by headers, but 5.8 hours of Opus silence (12.8 MB) still decode, 26.7 s, within the cap.
-`TrackDecoder::lengthFrames` is the container's length (or this count) and can be up to six hours for a file that
-lies about it; a player should size its buffers from `openTrack`'s length, which a3t.json and the container agree on.
+The FLAC checks are integrity checks, not truth: whoever writes the file writes the CRCs and STREAMINFO too, so a
+crafted file still chooses its header count (318 KB of frames with correct CRCs claimed six hours less 2 s).
+
+**Every length a file offers is its author's claim**: the container's Duration, the FLAC frame headers and a3t.json
+alike, and a3t.json can be made to agree with the container. The library bounds each one at six hours, which is all a
+library can do: a genuine six-hour FLAC of silence is 347 KB and decodes to 952,485,690 frames, honestly. A player that
+holds a whole stem in memory (StemDeck) must therefore cap a stem's length itself before it allocates anything (a
+limit that fits a DJ set, and a per-set byte budget checked before the allocation), and grow its buffer from the audio
+it actually decodes instead of sizing it from `lengthFrames` up front.
 `verify` still decodes every track, which checks the audio as well as its length, bounded by the same six hours; on
 a cold disk it reads the whole file (4 to 5 s for a library file).
 
