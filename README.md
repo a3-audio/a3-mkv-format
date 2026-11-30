@@ -5,6 +5,10 @@ file, a Matroska file holding the original stereo track (or silence in its place
 of stems (0 to 16) and all metadata of a track, plus the `a3t` command-line tool (`cli/`). It is the only reader and writer of the
 format; StemDeck (reader only) and the A³ Tunes preparation app both link it.
 
+## Install from the A³ apt archive
+
+This repository ships no package of its own; its code is compiled into `stemdeck` and `a3tunes`. Install those from the signed A³ apt archive: see [installing A³](https://a3-audio.github.io/a3-doc/configuration/install.html).
+
 ## Build and test
 
 Needs JUCE (core only) at `~/local/juce` (or `CMAKE_PREFIX_PATH`), the FFmpeg development
