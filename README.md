@@ -1,6 +1,6 @@
-# A³ Library
+# A³ MKV Format
 
-The shared base of the A³ system's track tools: the format library `a3t` for the **`.a3mkv`**
+The `.a3mkv` file format of the A³ system's track tools: the format library `a3t` for the **`.a3mkv`**
 file, a Matroska file holding the original stereo track (or silence in its place), any number
 of stems (0 to 16) and all metadata of a track, plus the `a3t` command-line tool (`cli/`). It is the only reader and writer of the
 format; StemDeck (reader only) and the A³ Tunes preparation app both link it.
