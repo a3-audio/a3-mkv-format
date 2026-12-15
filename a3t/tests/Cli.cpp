@@ -1280,3 +1280,78 @@ TEST (Cli, AddRefusesBadTagsAndWritesNothing)
     EXPECT_EQ (run (t, { "add", path (file), "--tag", "A=x\ny" }).exitCode, 1);
     EXPECT_EQ (bytesOf (file), before);
 }
+
+// `fill` sets the artist, album and year of a track that has none (2026-12-15): the library's files carry only a title.
+TEST (Cli, FillSetsEmptyFieldsAndKeepsTheAudio)
+{
+    TempDir t;
+    const auto file = built (t);
+    std::vector<std::vector<std::string>> packets;
+    for (int i = 0; i < 5; ++i)
+        packets.push_back (packetsOf (file, i, 100000));
+
+    const auto r = run (t, { "fill", path (file), "--artist", "An Artist", "--album", "An Album", "--year", "2019" });
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_TRUE (r.out.contains ("artist")) << "it says what it set: " << r.out;
+    const auto data = openTrack (file).data;
+    EXPECT_EQ (data.track.artist, "An Artist");
+    EXPECT_EQ (data.track.album, "An Album");
+    EXPECT_EQ (data.track.year, 2019);
+    EXPECT_EQ (data.track.title, "Cli Title") << "nothing else changes";
+    for (int i = 0; i < 5; ++i)
+        EXPECT_EQ (packetsOf (file, i, 100000), packets[(size_t) i]) << "track " << i;
+    EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+}
+
+TEST (Cli, FillNeverOverwritesAValue)
+{
+    TempDir t;
+    const auto file = built (t);
+    ASSERT_EQ (run (t, { "fill", path (file), "--artist", "First" }).exitCode, 0);
+    const auto before = bytesOf (file);
+    const auto r = run (t, { "fill", path (file), "--artist", "Second", "--album", "Fresh" });
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    const auto data = openTrack (file).data;
+    EXPECT_EQ (data.track.artist, "First") << "kept: it was not empty";
+    EXPECT_EQ (data.track.album, "Fresh") << "the empty one is filled";
+
+    const auto same = run (t, { "fill", path (file), "--artist", "Third", "--album", "Other" });
+    ASSERT_EQ (same.exitCode, 0) << same.err;
+    EXPECT_TRUE (same.out.contains ("nothing to fill")) << same.out;
+    EXPECT_NE (bytesOf (file), before);   // the second run wrote; the third did not (below)
+    const auto afterSecond = bytesOf (file);
+    EXPECT_EQ (run (t, { "fill", path (file), "--artist", "Fourth" }).exitCode, 0);
+    EXPECT_EQ (bytesOf (file), afterSecond) << "nothing to fill writes nothing";
+}
+
+TEST (Cli, FillDryRunWritesNothing)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    const auto r = run (t, { "fill", path (file), "--artist", "An Artist", "--dry-run" });
+    ASSERT_EQ (r.exitCode, 0) << r.err;
+    EXPECT_TRUE (r.out.contains ("artist")) << r.out;
+    EXPECT_EQ (bytesOf (file), before);
+}
+
+TEST (Cli, FillWithoutAnythingToSetIsAUsageError)
+{
+    TempDir t;
+    const auto file = built (t);
+    const auto before = bytesOf (file);
+    EXPECT_EQ (run (t, { "fill", path (file) }).exitCode, 1);
+    EXPECT_EQ (run (t, { "fill", path (file), "--year", "nineteen" }).exitCode, 1);
+    EXPECT_EQ (run (t, { "fill", path (file), "--year", "1800" }).exitCode, 1) << "a year from 1900 to 2100";
+    EXPECT_EQ (bytesOf (file), before);
+}
+
+TEST (Cli, FillOfAFileThatIsNotAnA3mkvFailsAndWritesNothing)
+{
+    TempDir t;
+    const auto notOne = t.dir.getChildFile ("plain.txt");
+    notOne.replaceWithText ("not a file of ours");
+    const auto before = bytesOf (notOne);
+    EXPECT_EQ (run (t, { "fill", path (notOne), "--artist", "A" }).exitCode, 2);
+    EXPECT_EQ (bytesOf (notOne), before);
+}

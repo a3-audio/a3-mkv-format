@@ -42,6 +42,8 @@ namespace
         "             (--model-set only with a3-stem-separator); grid method: btrack, manual, unknown; ISO: 2026-10-29T19:24:10Z\n"
         "             --tag: one source tag, split at the first '=' (repeatable, kept in order); on add the given\n"
         "             tags replace all of the file's\n"
+        "  a3t fill   FILE [--artist A] [--album A] [--year N] [--dry-run]   (at least one)\n"
+        "             sets only the fields that are empty (year 0 is empty), never overwrites; --dry-run only says what\n"
         "  a3t info   FILE\n"
         "  a3t verify FILE\n"
         "  a3t merge  FILE --take all|none|KEY[,KEY...] [--list]\n"
@@ -420,6 +422,69 @@ namespace
             return failure (result.error);
         std::cout << request.output.getFullPathName() << "\n";
         return exitOk;
+    }
+
+    // --- fill -----------------------------------------------------------------------------------
+
+    constexpr int firstYear = 1900, lastYear = 2100;
+
+    // A year in the range, or 0.
+    int parseYear (const juce::String& text)
+    {
+        if (! text.containsOnly ("0123456789") || text.isEmpty() || text.length() > 4)
+            return 0;
+        const auto year = text.getIntValue();
+        return year >= firstYear && year <= lastYear ? year : 0;
+    }
+
+    int fill (const juce::StringArray& args)
+    {
+        const auto options = parseOptions (args, { "--artist", "--album", "--year" }, { "--dry-run" });
+        if (options.error.isNotEmpty() || options.positional.size() != 1)
+            return usageError (options.error.isNotEmpty() ? options.error : "fill takes one FILE");
+        if (! hasAny (options, { "--artist", "--album", "--year" }))
+            return usageError ("fill needs --artist, --album or --year");
+        const auto year = options.has ("--year") ? parseYear (options.value ("--year")) : 0;
+        if (options.has ("--year") && year == 0)
+            return usageError ("--year takes a year from " + juce::String (firstYear) + " to " + juce::String (lastYear));
+        for (const auto* flag : { "--artist", "--album" })
+            if (options.has (flag) && options.value (flag).trim().isEmpty())
+                return usageError (juce::String (flag) + " must not be empty");
+
+        const auto file = fileArg (options.positional[0]);
+        const auto opened = a3t::openTrack (file);
+        if (opened.status != a3t::Status::ok)
+            return failure (whyNotOpened (opened));
+
+        auto data = opened.data;
+        std::vector<juce::String> set;
+        const auto fillText = [&] (const char* flag, juce::String& field, const char* name) {
+            if (! options.has (flag) || field.isNotEmpty())
+                return;
+            field = options.value (flag).trim();
+            set.push_back (juce::String (name) + ": " + field);
+        };
+        fillText ("--artist", data.track.artist, "artist");
+        fillText ("--album", data.track.album, "album");
+        if (options.has ("--year") && data.track.year == 0)
+        {
+            data.track.year = year;
+            set.push_back ("year: " + juce::String (year));
+        }
+        if (set.empty())
+        {
+            std::cout << "nothing to fill\n";
+            return exitOk;
+        }
+        const bool dryRun = options.switches.count ("--dry-run") > 0;
+        for (const auto& line : set)
+            std::cout << (dryRun ? "would set " : "set ") << line << "\n";
+        if (dryRun)
+            return exitOk;
+
+        data.revision = opened.data.revision + 1;   // the laptop's copy changed, as a merge does it
+        const auto written = a3t::rewriteMetadata (file, data);
+        return written.ok ? exitOk : failure (written.error);
     }
 
     // --- add ------------------------------------------------------------------------------------
@@ -882,6 +947,7 @@ int main (int argc, char** argv)
     args.remove (0);
     if (command == "build")  return build (args);
     if (command == "add")    return add (args);
+    if (command == "fill")   return fill (args);
     if (command == "info")   return info (args);
     if (command == "verify") return verify (args);
     if (command == "merge")  return merge (args);
