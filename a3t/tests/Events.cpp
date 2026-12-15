@@ -76,6 +76,58 @@ TEST (Events, MissingSpeedIsOne)
     EXPECT_EQ (e->speed, 1.0);
 }
 
+// Height modulation (2026-12-15): four optional settings of a shot, written only when set, so every older file reads
+// and plays as it did.
+TEST (Events, AnOlderShotHasNoElevationModulation)
+{
+    const auto e = eventFromVar (parse (v1Shot));
+    ASSERT_TRUE (e.has_value());
+    EXPECT_FALSE (e->elevBase.has_value());
+    EXPECT_FALSE (e->elevDepth.has_value());
+    EXPECT_EQ (e->elevRate, 1.0);
+    EXPECT_FALSE (e->elevInvert);
+    const auto written = toVar (*e);
+    for (const auto* key : { "elevBase", "elevDepth", "elevRate", "elevInvert" })
+        EXPECT_FALSE (written.hasProperty (key)) << key << " is written only when set";
+}
+
+TEST (Events, ElevationModulationRoundTrips)
+{
+    auto e = *eventFromVar (parse (v1Shot));
+    e.elevBase = 20.0;
+    e.elevDepth = 35.0;
+    e.elevRate = 0.5;
+    e.elevInvert = true;
+    const auto written = toVar (e);
+    EXPECT_EQ ((double) written["elevBase"], 20.0);
+    EXPECT_EQ ((double) written["elevDepth"], 35.0);
+    EXPECT_EQ ((double) written["elevRate"], 0.5);
+    EXPECT_TRUE ((bool) written["elevInvert"]);
+    const auto again = eventFromVar (written);
+    ASSERT_TRUE (again.has_value());
+    EXPECT_TRUE (*again == e);
+}
+
+TEST (Events, ElevationModulationReadsInsideItsRanges)
+{
+    auto v = parse (v1Shot);
+    auto* o = v.getDynamicObject();
+    o->setProperty ("elevBase", 120.0);
+    o->setProperty ("elevDepth", -5.0);
+    o->setProperty ("elevRate", 3.0);
+    auto e = eventFromVar (v);
+    ASSERT_TRUE (e.has_value());
+    EXPECT_EQ (*e->elevBase, maxElevationDegrees) << "base clamped to 0..90";
+    EXPECT_EQ (*e->elevDepth, 0.0) << "depth clamped to 0..90";
+    EXPECT_EQ (e->elevRate, 1.0) << "a rate outside the set reads as x1";
+    o->setProperty ("elevBase", "high");
+    o->setProperty ("elevDepth", std::nan (""));
+    e = eventFromVar (v);
+    ASSERT_TRUE (e.has_value()) << "a bad value never drops the event";
+    EXPECT_FALSE (e->elevBase.has_value());
+    EXPECT_FALSE (e->elevDepth.has_value());
+}
+
 TEST (Events, BarsOutsideTheSetReadAsFour)
 {
     auto v = parse (v1Shot);

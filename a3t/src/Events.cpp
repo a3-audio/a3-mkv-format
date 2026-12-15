@@ -95,6 +95,15 @@ namespace a3t
             return EventType::unknown;
         }
 
+        // A height in degrees, clamped to 0..90; absent or not a number: unset.
+        std::optional<double> elevationFrom (const juce::var& v, const char* key)
+        {
+            const auto value = v.hasProperty (key) ? finiteNumber (v[key]) : std::nullopt;
+            if (! value)
+                return std::nullopt;
+            return std::clamp (*value, minElevationDegrees, maxElevationDegrees);
+        }
+
         bool readShot (const juce::var& v, Event& e)
         {
             if (! hasAll (v, { "shape", "bars", "reversed", "seed" }))
@@ -110,6 +119,11 @@ namespace a3t
             e.reversed = (bool) v["reversed"];
             e.speed = speed ? validSpeed (*speed) : defaultSpeed;
             e.seed = *seed;
+            e.elevBase = elevationFrom (v, "elevBase");
+            e.elevDepth = elevationFrom (v, "elevDepth");
+            const auto rate = v.hasProperty ("elevRate") ? finiteNumber (v["elevRate"]) : std::nullopt;
+            e.elevRate = rate ? validSpeed (*rate) : defaultSpeed;
+            e.elevInvert = v.hasProperty ("elevInvert") && (bool) v["elevInvert"];
             return true;
         }
 
@@ -209,7 +223,8 @@ namespace a3t
     {
         return a.type == b.type && a.stem == b.stem && a.beat == b.beat && a.active == b.active
             && a.origin == b.origin && a.shape == b.shape && a.bars == b.bars && a.reversed == b.reversed
-            && a.speed == b.speed && a.seed == b.seed && a.azimuth == b.azimuth && a.elevation == b.elevation
+            && a.speed == b.speed && a.seed == b.seed && a.elevBase == b.elevBase && a.elevDepth == b.elevDepth
+            && a.elevRate == b.elevRate && a.elevInvert == b.elevInvert && a.azimuth == b.azimuth && a.elevation == b.elevation
             && a.width == b.width && a.path == b.path && a.widthPath == b.widthPath
             && juce::JSON::toString (a.raw, true) == juce::JSON::toString (b.raw, true);
     }
@@ -290,6 +305,14 @@ namespace a3t
             o->setProperty ("reversed", e.reversed);
             o->setProperty ("speed", validSpeed (e.speed));
             o->setProperty ("seed", juce::String (std::to_string (e.seed)));
+            if (e.elevBase)
+                o->setProperty ("elevBase", quantised (*e.elevBase));
+            if (e.elevDepth)
+                o->setProperty ("elevDepth", quantised (*e.elevDepth));
+            if (e.elevRate != defaultSpeed)
+                o->setProperty ("elevRate", validSpeed (e.elevRate));
+            if (e.elevInvert)
+                o->setProperty ("elevInvert", true);
         }
         if (e.type == EventType::setpos)
         {

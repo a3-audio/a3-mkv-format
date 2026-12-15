@@ -13,6 +13,7 @@
 namespace a3t
 {
     // Width is in degrees, as in StemDeck (0 to 360); the default is StemDeck's.
+    constexpr double minElevationDegrees = 0.0, maxElevationDegrees = 90.0;
     constexpr double minWidthDegrees = 0.0;
     constexpr double maxWidthDegrees = 360.0;
     constexpr double defaultWidthDegrees = 60.0;
@@ -55,6 +56,12 @@ namespace a3t
         bool reversed = false;
         double speed = 1.0;
         std::uint64_t seed = 0;
+        // height modulation (2026-12-15), all about the stem's elevation while the shot runs: the base height, the
+        // depth of the wave, its rate in cycles per event length (the speed set), and whether it runs upside down.
+        // Unset base/depth: the shape's own (the home height; RISE its top, the others 0).
+        std::optional<double> elevBase, elevDepth;
+        double elevRate = 1.0;
+        bool elevInvert = false;
         // setpos
         double azimuth = 0.0, elevation = 0.0;
         std::vector<PathPoint> path;        // optional; setpos only
