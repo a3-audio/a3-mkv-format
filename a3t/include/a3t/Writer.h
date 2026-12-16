@@ -70,7 +70,15 @@ namespace a3t
     // file is refused too; an analysis pointer without its attachment is dropped (the writer sets the pointers).
     // data.track.audio is the file's (taken from it, not from data, so a silent original keeps source "none");
     // data.revision is stored as given.
+    //
+    // The head is written in place, over the reserve before the first cluster, when the new one fits: the audio is not
+    // read or written, the file keeps its length and its inode, and a save takes milliseconds. A head that does not fit
+    // (or a file without a reserve) is written as below.
     WriteResult rewriteMetadata (const juce::File& a3mkv, const A3tData& data);
+
+    // As rewriteMetadata, but always a new file renamed over the old one, so that a second name (a hard link) made
+    // before keeps the file as it was. For a caller that needs that way back; it copies the audio and takes seconds.
+    WriteResult rewriteMetadataWhole (const juce::File& a3mkv, const A3tData& data);
 
     // Stores the given waveform.bin and/or sections.bin in an existing .a3mkv, replacing an attachment of the same name
     // and keeping the rest; a3t.json gains the pointers and is otherwise unchanged (revision included, so the rig's

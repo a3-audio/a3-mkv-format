@@ -94,7 +94,8 @@ namespace
 namespace
 {
     // rewriteMetadata, with `analysis` put in place of attachments of the same name.
-    WriteResult rewrite (const juce::File& given, const A3tData& data, const AnalysisAttachments& analysis)
+    WriteResult rewrite (const juce::File& given, const A3tData& data, const AnalysisAttachments& analysis,
+                         bool inPlace = true)
     {
         const auto a3mkv = resolvedTarget (given);
         const auto existing = openTrack (a3mkv);
@@ -105,7 +106,8 @@ namespace
             return failure (error);
         // The audio is not changing, so the file's recorded facts stand and no frame is counted: a head that fits
         // before the first cluster is written in place; otherwise the whole file is rewritten below.
-        if (const auto& recorded = existing.data.track.audio; recorded.sampleRate > 0 && recorded.lengthSeconds > 0.0)
+        if (const auto& recorded = existing.data.track.audio;
+            inPlace && recorded.sampleRate > 0 && recorded.lengthSeconds > 0.0)
         {
             const auto recordedFrames = lengthFramesAt (recorded, recorded.sampleRate);
             if (checkAnalysisFits (analysis, existing.layout.audioTracks, recordedFrames, recorded.sampleRate).isEmpty())
@@ -146,6 +148,11 @@ namespace
 WriteResult rewriteMetadata (const juce::File& given, const A3tData& data)
 {
     return rewrite (given, data, {});
+}
+
+WriteResult rewriteMetadataWhole (const juce::File& given, const A3tData& data)
+{
+    return rewrite (given, data, {}, false);
 }
 
 WriteResult addAttachments (const juce::File& given, const AnalysisAttachments& analysis)

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <string>
 #include <vector>
@@ -258,4 +259,31 @@ TEST (InPlace, AFileWithTheDefaultReserveIsSavedInPlaceToo)
     EXPECT_EQ (bytesOf (r.output).getSize(), size);
     EXPECT_EQ (firstClusterAt (r.output), clusters);
     EXPECT_TRUE (openTrack (r.output).data == changed);
+}
+
+TEST (InPlace, TheWholeRewriteReplacesTheFileSoAHardLinkKeepsTheOldOne)
+{
+    TempDir t;
+    const auto r = written (t, smallReserve);
+    const auto link = t.dir.getChildFile ("way-back.a3mkv");
+    ASSERT_EQ (0, ::link (r.output.getFullPathName().toRawUTF8(), link.getFullPathName().toRawUTF8()));
+    const auto before = bytesOf (r.output);
+
+    const auto changed = changedFrom (r.output);
+    const auto result = rewriteMetadataWhole (r.output, changed);
+    ASSERT_TRUE (result.ok) << result.error;
+    EXPECT_TRUE (openTrack (r.output).data == changed);
+    EXPECT_EQ (bytesOf (link), before) << "the second name still holds the file as it was";
+    EXPECT_GE (voidBytes (headOf (r.output)), defaultHeadReserve - 64) << "and the new file has its reserve again";
+}
+
+TEST (InPlace, ASaveInPlaceChangesTheSameFileASecondNameSeesIt)
+{
+    TempDir t;
+    const auto r = written (t, smallReserve);
+    const auto link = t.dir.getChildFile ("second-name.a3mkv");
+    ASSERT_EQ (0, ::link (r.output.getFullPathName().toRawUTF8(), link.getFullPathName().toRawUTF8()));
+    const auto changed = changedFrom (r.output);
+    ASSERT_TRUE (rewriteMetadata (r.output, changed).ok);
+    EXPECT_TRUE (openTrack (link).data == changed) << "one file, two names: a hard link is no way back after an in-place save";
 }
