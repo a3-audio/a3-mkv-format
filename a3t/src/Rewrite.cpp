@@ -103,6 +103,24 @@ namespace
         std::vector<Attachment> attachments;
         if (const auto error = readAttachments (a3mkv, attachments); error.isNotEmpty())
             return failure (error);
+        // The audio is not changing, so the file's recorded facts stand and no frame is counted: a head that fits
+        // before the first cluster is written in place; otherwise the whole file is rewritten below.
+        if (const auto& recorded = existing.data.track.audio; recorded.sampleRate > 0 && recorded.lengthSeconds > 0.0)
+        {
+            const auto recordedFrames = lengthFramesAt (recorded, recorded.sampleRate);
+            if (checkAnalysisFits (analysis, existing.layout.audioTracks, recordedFrames, recorded.sampleRate).isEmpty())
+            {
+                auto inPlace = attachments;
+                putAnalysis (analysis, inPlace);
+                auto meant = data;
+                meant.track.audio = recorded;
+                A3tData checked;
+                if (const auto error = checkedData (meant, inPlace, checked); error.isNotEmpty())
+                    return failure (error);
+                if (const auto done = rewriteHeadInPlace (a3mkv, checked, inPlace))
+                    return *done;
+            }
+        }
         const auto frames = countFrames (a3mkv, 0);
         if (! frames)
             return failure ("cannot count the frames of " + a3mkv.getFullPathName());
@@ -121,7 +139,7 @@ namespace
         if (const auto error = fileFacts (a3mkv, existing.data.track.audio, *frames, rate, written.track.audio);
             error.isNotEmpty())
             return failure (error);
-        return writeVerified (temporary, a3mkv, sources, written, attachments, *frames, rate, std::nullopt);
+        return writeVerified (temporary, a3mkv, sources, written, attachments, *frames, rate, std::nullopt, defaultHeadReserve);
     }
 }
 

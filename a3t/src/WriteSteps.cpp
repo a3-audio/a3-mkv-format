@@ -198,7 +198,7 @@ namespace
     }
 
     juce::String writeFile (const juce::File& file, Sources& sources, const A3tData& data,
-                            const std::vector<Attachment>& attachments, double lengthSeconds)
+                            const std::vector<Attachment>& attachments, double lengthSeconds, juce::int64 headReserve)
     {
         MkvMuxer muxer;
         if (! muxer.create (file))
@@ -212,7 +212,7 @@ namespace
         }
         if (const auto error = addMetadata (muxer, data, attachments, lengthSeconds); error.isNotEmpty())
             return error;
-        if (! muxer.start())
+        if (! muxer.start (headReserve))
             return muxer.error();
         if (const auto error = interleave (muxer, sources, streams); error.isNotEmpty())
             return error;
@@ -430,19 +430,40 @@ namespace
     }
 }
 
-WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, Sources& sources, const A3tData& given,
-                           const std::vector<Attachment>& attachments, juce::int64 frames, int rate,
-                           const std::optional<juce::String>& copiedCodec)
+juce::String checkedData (const A3tData& given, const std::vector<Attachment>& attachments, A3tData& data)
 {
-    const auto data = withAnalysisPointers (given, attachments);
+    data = withAnalysisPointers (given, attachments);
     // A reader keeps maxEvents; more would be written, verified against the same text, and cut on the next read.
     if (data.events.size() > (size_t) maxEvents)
-        return failure (juce::String ((juce::int64) data.events.size()) + " events; the cap is " + juce::String (maxEvents));
+        return juce::String ((juce::int64) data.events.size()) + " events; the cap is " + juce::String (maxEvents);
     if (const auto error = checkValues (data); error.isNotEmpty())
+        return error;
+    return checkWrittenSizes (data, attachments);
+}
+
+juce::String writeHeadOnly (const juce::File& file, const AVCodecParameters& original, AVRational timeBase, const A3tData& data,
+                            const std::vector<Attachment>& attachments, double lengthSeconds)
+{
+    MkvMuxer muxer;
+    if (! muxer.create (file))
+        return muxer.error();
+    if (muxer.addAudio (original, timeBase, trackName (0), true) < 0)
+        return muxer.error();
+    if (const auto error = addMetadata (muxer, data, attachments, lengthSeconds); error.isNotEmpty())
+        return error;
+    if (! muxer.start())
+        return muxer.error();
+    return muxer.finish() ? juce::String() : muxer.error();
+}
+
+WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, Sources& sources, const A3tData& given,
+                           const std::vector<Attachment>& attachments, juce::int64 frames, int rate,
+                           const std::optional<juce::String>& copiedCodec, juce::int64 headReserve)
+{
+    A3tData data;
+    if (const auto error = checkedData (given, attachments, data); error.isNotEmpty())
         return failure (error);
-    if (const auto error = checkWrittenSizes (data, attachments); error.isNotEmpty())
-        return failure (error);
-    if (const auto error = writeFile (temporary.path(), sources, data, attachments, (double) frames / rate);
+    if (const auto error = writeFile (temporary.path(), sources, data, attachments, (double) frames / rate, headReserve);
         error.isNotEmpty())
         return failure (error);
     if (const auto error = verify (temporary.path(), frames, data, copiedCodec); error.isNotEmpty())

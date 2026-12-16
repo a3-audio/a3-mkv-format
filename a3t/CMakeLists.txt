@@ -29,14 +29,14 @@ target_include_directories(a3t-read PUBLIC include)
 target_link_libraries(a3t-read PUBLIC ${A3T_JUCE} PkgConfig::LIBAV_READ)
 
 # Everything: the reader plus writing, merging, rewriting and the seek benchmark.
-add_library(a3t STATIC src/Merge.cpp src/MkvMuxer.cpp src/TrackSource.cpp src/WriteSteps.cpp src/Writer.cpp src/Rewrite.cpp src/Bench.cpp)
+add_library(a3t STATIC src/Merge.cpp src/MkvMuxer.cpp src/TrackSource.cpp src/WriteSteps.cpp src/Writer.cpp src/Rewrite.cpp src/InPlace.cpp src/Bench.cpp)
 target_link_libraries(a3t PUBLIC a3t-read PkgConfig::LIBAV_RESAMPLE)
 
 if(A3T_LIBRARY_ONLY)
     return()
 endif()
 
-add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/EventPose.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp tests/Attachments.cpp tests/StemSource.cpp tests/TrackTags.cpp tests/Limits.cpp)
+add_executable(a3t-tests tests/Smoke.cpp tests/Events.cpp tests/EventPose.cpp tests/Model.cpp tests/Json.cpp tests/Sidecar.cpp tests/Merge.cpp tests/Derived.cpp tests/Audio.cpp tests/Writer.cpp tests/Rewrite.cpp tests/Reader.cpp tests/Cli.cpp tests/Bench.cpp tests/Attachments.cpp tests/StemSource.cpp tests/TrackTags.cpp tests/Limits.cpp tests/InPlace.cpp)
 target_link_libraries(a3t-tests PRIVATE a3t GTest::gtest_main)
 # The writer tests inspect the container through the internal libav helpers.
 target_include_directories(a3t-tests PRIVATE src)

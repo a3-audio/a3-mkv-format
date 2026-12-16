@@ -22,7 +22,8 @@ public:
     bool addChapter (juce::int64 id, double startSeconds, double endSeconds, const juce::String& title);
     bool setTag (const juce::String& key, const juce::String& value);
 
-    bool start();
+    // headReserve: bytes of Void kept before the first cluster, behind the index (0: none).
+    bool start (juce::int64 headReserve = 0);
     // Takes the packet's data; its timestamps are in `from`.
     bool write (AVPacket&, int stream, AVRational from);
     bool finish();

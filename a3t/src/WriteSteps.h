@@ -71,7 +71,22 @@ juce::String checkAnalysisFits (const AnalysisAttachments&, int audioTracks, juc
 // More than maxEvents events are refused before anything is written.
 WriteResult writeVerified (TemporaryFile& temporary, const juce::File& target, Sources&, const A3tData& data,
                            const std::vector<Attachment>& attachments, juce::int64 frames, int rate,
-                           const std::optional<juce::String>& copiedCodec);
+                           const std::optional<juce::String>& copiedCodec, juce::int64 headReserve);
+
+// What a write refuses before anything is written: `data` is `given` with its analysis pointers set from `attachments`;
+// an error text (too many events, a value that breaks the format, a size over the limits), or empty.
+juce::String checkedData (const A3tData& given, const std::vector<Attachment>& attachments, A3tData& data);
+
+// A Matroska file of track 0's codec parameters and no packets: the attachments, chapters and tags `data` derives, as
+// the writer lays them out. The head of a save in place is cut from it.
+juce::String writeHeadOnly (const juce::File& file, const AVCodecParameters& original, AVRational timeBase, const A3tData& data,
+                            const std::vector<Attachment>& attachments, double lengthSeconds);
+
+// The head of `target` rewritten in place when the new one fits before its first cluster (see InPlace.cpp): a result
+// when it was done or failed, none when the head does not fit or the file's layout is not one it knows, and the
+// caller then rewrites the whole file. Nothing is changed in the none case.
+std::optional<WriteResult> rewriteHeadInPlace (const juce::File& target, const A3tData& data,
+                                               const std::vector<Attachment>& attachments);
 
 // The writer's checks on the audio streams alone (count, names, default flag, codecs): an error text, or empty.
 juce::String checkAudioStreams (const juce::File&);

@@ -26,6 +26,10 @@ namespace a3t
     // maxStems entries, position is meaning. An empty File is a silent stem (generated like the silent original, from the
     // first real stem, else the original); noOriginal needs at least one stem, and a request with no real audio at all
     // (all stems empty, no original) is refused.
+    // Space left before the first cluster of every file written, so that a save of a3t.json, the attachments, tags and
+    // chapters (a cover, lyrics, a waveform) is written in place and never copies the audio.
+    constexpr juce::int64 defaultHeadReserve = 5 * 1024 * 1024;
+
     struct WriteRequest
     {
         juce::File original;
@@ -36,6 +40,7 @@ namespace a3t
         juce::File cover;   // optional: JPEG or PNG
         AnalysisAttachments attachments;   // optional: waveform.bin and sections.bin; must fit the file (checkWaveform, ...)
         juce::File output;
+        juce::int64 headReserve = defaultHeadReserve;   // bytes of Void kept before the first cluster; 0: none
         // data.stemSource and data.analysis.grid->method (v1.2) and data.track.tags (v1.3) are written as given;
         // checkValues must pass.
     };

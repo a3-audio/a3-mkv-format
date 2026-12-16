@@ -121,13 +121,16 @@ bool MkvMuxer::setTag (const juce::String& key, const juce::String& value)
                || fail ("cannot set the tag " + key);
 }
 
-bool MkvMuxer::start()
+bool MkvMuxer::start (juce::int64 headReserve)
 {
     AVDictionary* options = nullptr;
     // About one second per cluster and the index at the front: a hot cue is a jump, and a jump on a
     // USB stick has to find its cluster without reading to the end of the file first.
     av_dict_set (&options, "cluster_time_limit", "1000", 0);
     av_dict_set (&options, "cues_to_front", "1", 0);
+    // The index is written into this space at the end, the rest stays Void: a later save of the head fits in it.
+    if (headReserve > 0)
+        av_dict_set_int (&options, "reserve_index_space", headReserve, 0);
     const auto result = avformat_write_header (context, &options);
     const auto unused = av_dict_count (options);
     av_dict_free (&options);

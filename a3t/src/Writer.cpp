@@ -286,6 +286,6 @@ WriteResult writeTrack (const WriteRequest& request)
     const auto data = withFileFacts (request.data, inputs, request.convert, frames);
 
     const auto copiedCodec = copiesOriginal ? std::optional<juce::String> (inputs.files[0].info.codecName) : std::nullopt;
-    return writeVerified (temporary, output, sources, data, attachments, frames, rate, copiedCodec);
+    return writeVerified (temporary, output, sources, data, attachments, frames, rate, copiedCodec, request.headReserve);
 }
 }
