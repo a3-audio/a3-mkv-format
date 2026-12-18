@@ -1078,7 +1078,8 @@ TEST (Cli, BuildRefusesBadStemSourceOptions)
         { "--model-set", "space4" },
         { "--separator-version", "v1" },
         { "--created-at", "2026-10-29T19:24:10Z" },
-        { "--stem-source", "ni-stems", "--model-set", "space4" },
+        { "--stem-source", "ni-stems" },
+        { "--stem-source", "loose-files", "--model-set", "space4" },
         { "--stem-source", "artist-stems", "--model-set", "space4" },
         { "--stem-source", "unknown", "--created-at", "2026-10-29 19:24" },
         { "--stem-source", "a3-stem-separator", "--model-set", "" },
@@ -1145,11 +1146,11 @@ TEST (Cli, AddCombinesTheStemSourceWithTheAttachments)
 {
     TempDir t;
     const auto file = built (t);
-    const auto a = run (t, { "add", path (file), "--features", path (featuresFile (t)), "--stem-source", "ni-stems" });
+    const auto a = run (t, { "add", path (file), "--features", path (featuresFile (t)), "--stem-source", "loose-files" });
     ASSERT_EQ (a.exitCode, 0) << a.err;
     const auto info = run (t, { "info", path (file) });
     EXPECT_TRUE (info.out.contains ("sections: sections.bin, version 1")) << info.out;
-    EXPECT_TRUE (info.out.contains ("\"method\": \"ni-stems\"")) << info.out;
+    EXPECT_TRUE (info.out.contains ("\"method\": \"loose-files\"")) << info.out;
 }
 
 TEST (Cli, AddRefusesBadStemSourceOptionsAndWritesNothing)
@@ -1266,7 +1267,7 @@ TEST (Cli, AddReplacesTheTagsWithoutTouchingTheAudioOrTheRevision)
     EXPECT_EQ (run (t, { "verify", path (out) }).exitCode, 0);
 
     // Without --tag, add leaves them alone.
-    ASSERT_EQ (run (t, { "add", path (out), "--stem-source", "ni-stems" }).exitCode, 0);
+    ASSERT_EQ (run (t, { "add", path (out), "--stem-source", "loose-files" }).exitCode, 0);
     EXPECT_EQ (openTrack (out).data.track.tags.size(), 2u);
 }
 

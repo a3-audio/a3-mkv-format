@@ -39,7 +39,7 @@ a3t build ... --waveform waveform.bin --features sections.bin   # with the analy
 a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or replace them; audio copied, not re-encoded
 a3t build ... --stem-source a3-stem-separator --model-set space4 --separator-version v0.3-12-gabc1234 \
           --created-at 2026-10-29T19:24:10Z --grid-method btrack   # how the stems and the grid were made (below)
-a3t add song.a3mkv --stem-source ni-stems [--grid-method manual]     # set them on an existing file, alone or with the blobs
+a3t add song.a3mkv --stem-source loose-files [--grid-method manual]  # set them on an existing file, alone or with the blobs
 a3t build ... --tag REPLAYGAIN_TRACK_GAIN=-7.64 --tag COPYRIGHT=...  # the source file's tags (below), repeatable
 a3t add song.a3mkv --tag URL=https://... --tag UPC=...              # replace all of the file's tags with these
 a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original,
@@ -180,18 +180,20 @@ stays 1.
 
 | Field | Values |
 |---|---|
-| `stemSource.method` | required inside `stemSource`: `a3-stem-separator`, `ni-stems`, `loose-files`, `artist-stems` (stems rendered by the artist from their DAW) or `unknown` |
+| `stemSource.method` | required inside `stemSource`: `a3-stem-separator`, `loose-files`, `artist-stems` (stems rendered by the artist from their DAW) or `unknown` |
 | `stemSource.modelSet` | optional string, for example `space4`; only meaningful for `a3-stem-separator` |
 | `stemSource.separatorVersion` | optional string, for example the separator's `git describe` |
 | `stemSource.createdAt` | optional ISO-8601 UTC time, `YYYY-MM-DDTHH:MM:SSZ` (a fraction of a second is allowed) |
 | `analysis.grid.method` | optional: `btrack`, `manual` or `unknown` |
 
 The reader takes every value as stored, a method it does not know too, and writes it back unchanged; a value of the
-wrong type (a number for `method`, a `stemSource` that is not an object) is kept as an unknown key. `verify` and the
-writer refuse what the table does not allow (an unknown method, a missing `stemSource.method`, a `createdAt` that is
-not a UTC time, a value of the wrong type), naming the field. Since every write verifies, `merge`, `add` and
-`rewriteMetadata` refuse such a file too and leave it as it was. `verify` does not check that `modelSet` goes with
-`a3-stem-separator`; the CLI does.
+wrong type (a number for `method`, a `stemSource` that is not an object) is kept as an unknown key. One value is the
+exception: `ni-stems`, a method the format no longer has, reads as `unknown`, so a library file that still carries
+it opens and verifies; reading leaves the file as it is, a rewrite stores `unknown`, and no writer accepts
+`ni-stems`. `verify` and the writer refuse what the table does not allow (an unknown method, a missing
+`stemSource.method`, a `createdAt` that is not a UTC time, a value of the wrong type), naming the field. Since every
+write verifies, `merge`, `add` and `rewriteMetadata` refuse such a file too and leave it as it was. `verify` does
+not check that `modelSet` goes with `a3-stem-separator`; the CLI does.
 
 `a3t build` sets them with `--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]` and
 `--grid-method M` (which needs an `analysis.grid` in `--meta`); the options override what the meta file says.

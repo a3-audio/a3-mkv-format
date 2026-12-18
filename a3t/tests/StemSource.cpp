@@ -105,7 +105,7 @@ TEST (StemSource, RoundTripsAndIsWrittenUnderItsNames)
 TEST (StemSource, AbsentFieldsStayAbsent)
 {
     const juce::String v1 = R"({"version":1,"uuid":"u","analysis":{"grid":{"firstBeat":0.5,"bpm":120}},
-                                "stemSource":{"method":"ni-stems"}})";
+                                "stemSource":{"method":"loose-files"}})";
     const auto r = parse (v1);
     ASSERT_EQ (r.status, Status::ok);
     ASSERT_TRUE (r.data.stemSource.has_value());
@@ -164,7 +164,7 @@ TEST (StemSource, TheCheckAcceptsEveryListedValueAndNothingAbsent)
 {
     EXPECT_TRUE (checkProvenance (A3tData {}).isEmpty());
     EXPECT_TRUE (checkProvenance (withProvenance()).isEmpty());
-    for (const auto* method : { "a3-stem-separator", "ni-stems", "loose-files", "artist-stems", "unknown" })
+    for (const auto* method : { "a3-stem-separator", "loose-files", "artist-stems", "unknown" })
     {
         A3tData d;
         d.stemSource = StemSource { method, {}, {}, {}, {} };
@@ -177,6 +177,25 @@ TEST (StemSource, TheCheckAcceptsEveryListedValueAndNothingAbsent)
         d.analysis.grid->method = method;
         EXPECT_TRUE (checkProvenance (d).isEmpty()) << method;
     }
+}
+
+// "ni-stems" was a method until 2026-12: files in libraries may still carry it. They open, it reads as "unknown",
+// and nothing new is written with it.
+TEST (StemSource, TheRetiredNiStemsMethodIsReadAsUnknown)
+{
+    const auto r = parse (R"({"version":1,"stemSource":{"method":"ni-stems","createdAt":"2026-10-29T19:24:10Z"}})");
+    ASSERT_EQ (r.status, Status::ok);
+    ASSERT_TRUE (r.data.stemSource.has_value());
+    EXPECT_EQ (r.data.stemSource->method, "unknown");
+    EXPECT_EQ (r.data.stemSource->createdAt, juce::String ("2026-10-29T19:24:10Z"));
+    EXPECT_TRUE (checkProvenance (r.data).isEmpty()) << checkProvenance (r.data);
+}
+
+TEST (StemSource, TheCheckRefusesTheRetiredNiStemsMethod)
+{
+    A3tData d;
+    d.stemSource = StemSource { "ni-stems", {}, {}, {}, {} };
+    EXPECT_TRUE (checkProvenance (d).contains ("stemSource.method")) << checkProvenance (d);
 }
 
 TEST (StemSource, TheCheckNamesAMissingMethodAndABadTimestamp)
@@ -205,7 +224,7 @@ TEST (StemSource, ValuesOfTheWrongTypeAreKeptAndNamed)
     EXPECT_TRUE (json["stemSource"]["modelSet"].isArray());
     EXPECT_TRUE (checkProvenance (number.data).contains ("stemSource.method")) << checkProvenance (number.data);
 
-    const auto modelSet = parse (R"({"version":1,"stemSource":{"method":"ni-stems","modelSet":3}})");
+    const auto modelSet = parse (R"({"version":1,"stemSource":{"method":"loose-files","modelSet":3}})");
     EXPECT_TRUE (checkProvenance (modelSet.data).contains ("stemSource.modelSet")) << checkProvenance (modelSet.data);
 
     const auto notAnObject = parse (R"({"version":1,"stemSource":"demucs"})");
@@ -261,6 +280,35 @@ TEST (StemSource, VerifyNamesAnUnknownMethodInAStoredFile)
     EXPECT_TRUE (v.error.contains ("stemSource.method")) << v.error;
 }
 
+TEST (StemSource, AWriteWithTheRetiredNiStemsMethodIsRefused)
+{
+    TempDir t;
+    auto r = requestFor (t);
+    r.data.stemSource = StemSource { "ni-stems", {}, {}, {}, {} };
+    const auto result = writeTrack (r);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("stemSource.method")) << result.error;
+    EXPECT_FALSE (r.output.exists());
+}
+
+TEST (StemSource, AStoredFileWithTheRetiredNiStemsMethodOpensAndIsLeftAsItIs)
+{
+    TempDir t;
+    auto provenance = withProvenance();
+    provenance.stemSource = StemSource { "loose-files", {}, {}, {}, {} };
+    const auto file = writtenWith (t, provenance);
+    patchBytes (file, "\"loose-files\"", "\"ni-stems\"   ");   // JSON whitespace keeps the length
+    const auto before = bytesOf (file);
+
+    const auto opened = openTrack (file);
+    ASSERT_EQ (opened.status, Status::ok);
+    ASSERT_TRUE (opened.data.stemSource.has_value());
+    EXPECT_EQ (opened.data.stemSource->method, "unknown");
+    const auto v = verifyTrack (file);
+    EXPECT_TRUE (v.ok) << v.error;
+    EXPECT_EQ (bytesOf (file), before) << "reading never rewrites the file";
+}
+
 TEST (StemSource, VerifyAcceptsArtistStemsAndRefusesItMisspelled)
 {
     TempDir t;
@@ -284,7 +332,7 @@ TEST (StemSource, AddSetsTheStemSourceAloneAndCopiesTheAudio)
     const auto packets = packetsOfAll (file, 5);
 
     TrackAdditions add;
-    add.stemSource = StemSource { "ni-stems", {}, {}, {}, {} };
+    add.stemSource = StemSource { "loose-files", {}, {}, {}, {} };
     const auto result = addToTrack (file, add);
     ASSERT_TRUE (result.ok) << result.error;
 

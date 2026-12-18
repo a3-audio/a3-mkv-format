@@ -312,7 +312,7 @@ TEST (TrackTags, ARewriteKeepsTheTags)
     EXPECT_TRUE (after == data);
 
     TrackAdditions add;
-    add.stemSource = StemSource { "ni-stems", {}, {}, {}, {} };
+    add.stemSource = StemSource { "loose-files", {}, {}, {}, {} };
     ASSERT_TRUE (addToTrack (file, add).ok);
     EXPECT_EQ (openTrack (file).data.track.tags.size(), 5u);
     EXPECT_TRUE (openTrack (file).data.track.tags[1].value == juce::String::fromUTF8 ("Björk ✓"));

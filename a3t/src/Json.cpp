@@ -371,6 +371,8 @@ namespace a3t
         {
             StemSource s;
             s.method = stringOr (v["method"]);
+            if (s.method == retiredStemSourceMethod)
+                s.method = "unknown";
             s.modelSet = optionalString (v, "modelSet");
             s.separatorVersion = optionalString (v, "separatorVersion");
             s.createdAt = optionalString (v, "createdAt");
