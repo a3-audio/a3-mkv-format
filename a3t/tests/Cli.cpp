@@ -244,7 +244,7 @@ TEST (Cli, InfoOnADamagedFilePrintsStatusAndExitsZero)
 {
     TempDir t;
     const auto file = built (t);
-    patchBytes (file, "\"version\": 1", "\"version\": x");
+    patchBytes (file, "\"version\": 2", "\"version\": x");
     ASSERT_EQ (openTrack (file).status, Status::damaged);
     const auto r = run (t, { "info", path (file) });
     EXPECT_EQ (r.exitCode, 0) << r.err;

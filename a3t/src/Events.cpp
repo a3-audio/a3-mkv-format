@@ -14,9 +14,7 @@ namespace a3t
     {
         constexpr int stemCount = 4;
         constexpr double defaultBars = 4.0;
-        constexpr double defaultSpeed = 1.0;
         constexpr double barSet[] = { 0.25, 0.5, 1.0, 2.0, 4.0, 8.0 };
-        constexpr double speedSet[] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
         // "ping" is the pad CROSS; the file keeps the word.
         const char* const shapeNames[] = { "orbit", "ping", "rise", "scat" };
 
@@ -104,6 +102,14 @@ namespace a3t
             return std::clamp (*value, minElevationDegrees, maxElevationDegrees);
         }
 
+        // A note value's token; absent, not a string (a number of the retired x1/4..x4 set) or unknown: unset.
+        std::optional<NoteValue> noteValueFrom (const juce::var& v, const char* key)
+        {
+            if (! v.hasProperty (key) || ! v[key].isString())
+                return std::nullopt;
+            return noteValueFromToken (v[key].toString().toStdString());
+        }
+
         bool readShot (const juce::var& v, Event& e)
         {
             if (! hasAll (v, { "shape", "bars", "reversed", "seed" }))
@@ -113,16 +119,14 @@ namespace a3t
             if (! shape || ! seed)
                 return false;
             const auto bars = finiteNumber (v["bars"]);
-            const auto speed = v.hasProperty ("speed") ? finiteNumber (v["speed"]) : std::nullopt;
             e.shape = *shape;
             e.bars = bars ? validBars (*bars) : defaultBars;
             e.reversed = (bool) v["reversed"];
-            e.speed = speed ? validSpeed (*speed) : defaultSpeed;
+            e.speed = noteValueFrom (v, "speed").value_or (defaultRate (*shape));
             e.seed = *seed;
             e.elevBase = elevationFrom (v, "elevBase");
             e.elevDepth = elevationFrom (v, "elevDepth");
-            const auto rate = v.hasProperty ("elevRate") ? finiteNumber (v["elevRate"]) : std::nullopt;
-            e.elevRate = rate ? validSpeed (*rate) : defaultSpeed;
+            e.elevRate = noteValueFrom (v, "elevRate");
             e.elevInvert = v.hasProperty ("elevInvert") && (bool) v["elevInvert"];
             return true;
         }
@@ -217,7 +221,6 @@ namespace a3t
     }
 
     double validBars (double bars)   { return fromSet (barSet, bars, defaultBars); }
-    double validSpeed (double speed) { return fromSet (speedSet, speed, defaultSpeed); }
 
     bool operator== (const Event& a, const Event& b)
     {
@@ -303,14 +306,14 @@ namespace a3t
             o->setProperty ("shape", shapeNames[(int) e.shape]);
             o->setProperty ("bars", validBars (e.bars));
             o->setProperty ("reversed", e.reversed);
-            o->setProperty ("speed", validSpeed (e.speed));
+            o->setProperty ("speed", noteValueToken (e.speed));
             o->setProperty ("seed", juce::String (std::to_string (e.seed)));
             if (e.elevBase)
                 o->setProperty ("elevBase", quantised (*e.elevBase));
             if (e.elevDepth)
                 o->setProperty ("elevDepth", quantised (*e.elevDepth));
-            if (e.elevRate != defaultSpeed)
-                o->setProperty ("elevRate", validSpeed (e.elevRate));
+            if (e.elevRate)
+                o->setProperty ("elevRate", noteValueToken (*e.elevRate));
             if (e.elevInvert)
                 o->setProperty ("elevInvert", true);
         }

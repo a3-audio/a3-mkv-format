@@ -123,6 +123,22 @@ every rewrite writes back unchanged, so its `merge`, `add` and `rewriteMetadata`
 with the same text as well.
 An older `verify` does not check the limits.
 
+## Speeds as note values (format 2)
+
+Since format 2 (2026-12-20, `version: 2` in a3t.json) a shot's `speed` and its optional `elevRate` are note values,
+as a DAW's synced LFO rate: one cycle (an ORBIT lap, a CROSS or SCAT hop, one wave of the height) per note value,
+however long the shot is. 4/4 is assumed. The file stores a token, never a float:
+
+| Token | `1/32` `1/16` `1/8` `1/4` `1/2` | `1/32t` .. `1/2t` | `1/32d` .. `1/2d` | `1/1` `2/1` `4/1` `8/1` |
+|---|---|---|---|---|
+| Meaning | straight | triplet (2/3 of the length) | dotted (3/2 of the length) | 1, 2, 4, 8 bars |
+
+A missing or unknown `speed` (also a number of format 1's x1/4..x4 set) reads as the shape's default: ORBIT `1/1`,
+the others `1/4`. A missing `elevRate` means one wave across the shot (RISE rises once). A format-1 file still
+reads; a reader of format 1 refuses a format-2 file as newer. `NoteValue.h` is the set, its order and its names.
+The sidecar carries the same events and went to version 3 with it (from 2): a loose set's events file of the same
+name is version 2 now and must keep reading a sidecar as newer.
+
 ## Event paths and width (format v1.5)
 
 An event in `events` has a `type`; the file knows these, and anything else is kept unchanged (below):

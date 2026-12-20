@@ -836,7 +836,7 @@ TEST (Writer, FiveTracksAsBefore)
     const auto audio = audioStreamsOf (r.output);
     for (size_t i = 0; i < audio.size(); ++i)
         EXPECT_EQ (audio[i].title, names[i]);
-    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], formatVersion);
     EXPECT_EQ (storedData (r.output).track.audio.source, "original.wav");
     for (int s = 0; s < 4; ++s)
         EXPECT_EQ (decodeAll (r.output, s + 1), decodeAll (r.stems[(size_t) s], 0)) << s;
@@ -916,7 +916,7 @@ TEST (Writer, NoOriginalFourStems)
     EXPECT_EQ (audio.bitDepth, 16);
     EXPECT_EQ (audio.bitrate, 0);
     EXPECT_NEAR (audio.lengthSeconds, 10000.0 / 44100.0, 1e-9);
-    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], formatVersion);
 }
 
 TEST (Writer, NoOriginalOneStem)
@@ -1099,8 +1099,9 @@ TEST (Writer, SilentTrackIsSmall)
     EXPECT_TRUE (allZero (decodeAll (r.output, 0)));
 }
 
-// What an older StemDeck checks (D12): exactly five audio tracks and a3t.json version 1.
-TEST (Writer, SilentFileOpensAsFiveTracksVersionOne)
+// What an older StemDeck checks (D12): exactly five audio tracks and the a3t.json version it knows. Since format 2
+// (note-value speeds, 2026-12-20) a StemDeck that knows only 1 refuses a new file as newer.
+TEST (Writer, SilentFileOpensAsFiveTracksAndTheFormatVersion)
 {
     TempDir t;
     const auto r = stemsRequest (t, 4, false);
@@ -1109,7 +1110,7 @@ TEST (Writer, SilentFileOpensAsFiveTracksVersionOne)
     ASSERT_EQ (opened.status, Status::ok) << opened.error;
     EXPECT_EQ (opened.layout.audioTracks, 5);
     EXPECT_EQ (opened.layout.lengthFrames, 10000);
-    EXPECT_EQ ((int) storedJson (r.output)["version"], 1);
+    EXPECT_EQ ((int) storedJson (r.output)["version"], formatVersion);
 }
 
 // A caller's data taken from a file without an original must not make a real original claim "none".

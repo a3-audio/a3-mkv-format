@@ -55,7 +55,7 @@ namespace
         d.phrases = { p };
 
         Event shot; shot.beat = 16.0; shot.shape = Shape::rise; shot.bars = 2.0; shot.reversed = true;
-        shot.speed = 2.0; shot.seed = 123; shot.origin = Origin::prepared;
+        shot.speed = NoteValue::eighth; shot.seed = 123; shot.origin = Origin::prepared;
         Event sp; sp.type = EventType::setpos; sp.stem = 2; sp.beat = 32.0; sp.azimuth = -45.0; sp.elevation = 20.0;
         Event rs; rs.type = EventType::resetpos; rs.stem = 2; rs.beat = 64.0;
         d.events = { shot, sp, rs };
@@ -91,7 +91,7 @@ TEST (Json, NotAnObjectIsDamaged)
 
 TEST (Json, NewerMajorIsNewerAndEmpty)
 {
-    const auto r = parse (R"({"version":2,"uuid":"x"})");
+    const auto r = parse (R"({"version":3,"uuid":"x"})");
     EXPECT_EQ (r.status, Status::newer);
     EXPECT_TRUE (r.data == A3tData{});
 }

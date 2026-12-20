@@ -181,11 +181,11 @@ TEST (Rewrite, RewriteOfADamagedOrNewerFileIsRefused)
     TempDir t;
     const auto r = written (t);
     const auto data = dataOf (r.output);
-    patchBytes (r.output, "\"version\": 1", "\"version\": x");
+    patchBytes (r.output, "\"version\": 2", "\"version\": x");
     ASSERT_EQ (openTrack (r.output).status, Status::damaged);
     expectRefusedAndUntouched (r.output, data, "damaged");
 
-    patchBytes (r.output, "\"version\": x", "\"version\": 2");
+    patchBytes (r.output, "\"version\": x", "\"version\": 3");
     ASSERT_EQ (openTrack (r.output).status, Status::newer);
     expectRefusedAndUntouched (r.output, data, "newer");
 

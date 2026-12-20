@@ -75,7 +75,7 @@ TEST (Derived, UuidAndVersionAreAlwaysThere)
     d.uuid = "abc";
     const auto tags = tagsFor (d);
     EXPECT_EQ (tagValue (tags, "A3T_UUID"), "abc");
-    EXPECT_EQ (tagValue (tags, "A3T_VERSION"), "1");
+    EXPECT_EQ (tagValue (tags, "A3T_VERSION"), "2");
     EXPECT_EQ (tags.size(), 2u);
 }
 

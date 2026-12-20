@@ -136,7 +136,7 @@ TEST (Reader, UnparsableA3tJsonIsDamaged)
 {
     TempDir t;
     const auto r = written (t);
-    patchBytes (r.output, "\"version\": 1", "\"version\": x");
+    patchBytes (r.output, "\"version\": 2", "\"version\": x");
     const auto opened = openTrack (r.output);
     EXPECT_EQ (opened.status, Status::damaged);
     EXPECT_EQ (opened.layout.audioTracks, 5);
@@ -146,7 +146,7 @@ TEST (Reader, NewerMajorIsNewer)
 {
     TempDir t;
     const auto r = written (t);
-    patchBytes (r.output, "\"version\": 1", "\"version\": 2");
+    patchBytes (r.output, "\"version\": 2", "\"version\": 3");
     const auto opened = openTrack (r.output);
     EXPECT_EQ (opened.status, Status::newer);
     EXPECT_EQ (opened.layout.audioTracks, 5);

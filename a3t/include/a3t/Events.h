@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "a3t/NoteValue.h"
+
 #include <juce_core/juce_core.h>
 
 #include <cstdint>
@@ -21,6 +23,10 @@ namespace a3t
     enum class Shape { orbit, ping, rise, scat };
     enum class Origin { hand, prepared };
     enum class EventType { shot, setpos, resetpos, setwidth, resetwidth, unknown };
+
+    // A shot's speed when none is given (a new shot, a missing or unknown one in a file): an ORBIT laps once a bar,
+    // CROSS and SCAT hop every beat; RISE does not use it.
+    constexpr NoteValue defaultRate (Shape shape) { return shape == Shape::orbit ? defaultLapRate : defaultHopRate; }
 
     // A path point; beatOffset counts from the event's own beat, in beats.
     struct PathPoint
@@ -54,13 +60,14 @@ namespace a3t
         Shape shape = Shape::orbit;
         double bars = 4.0;
         bool reversed = false;
-        double speed = 1.0;
+        // One cycle per note value (an ORBIT lap, a CROSS or SCAT hop), whatever the shot's length.
+        NoteValue speed = defaultRate (Shape::orbit);
         std::uint64_t seed = 0;
         // height modulation (2026-12-15), all about the stem's elevation while the shot runs: the base height, the
-        // depth of the wave, its rate in cycles per event length (the speed set), and whether it runs upside down.
-        // Unset base/depth: the shape's own (the home height; RISE its top, the others 0).
+        // depth of the wave, one wave per note value (unset: one across the shot, as RISE rises once), and whether it
+        // runs upside down. Unset base/depth: the shape's own (the home height; RISE its top, the others 0).
         std::optional<double> elevBase, elevDepth;
-        double elevRate = 1.0;
+        std::optional<NoteValue> elevRate;
         bool elevInvert = false;
         // setpos
         double azimuth = 0.0, elevation = 0.0;
@@ -86,7 +93,6 @@ namespace a3t
     std::optional<Event> eventFromVar (const juce::var&);
 
     double validBars (double);
-    double validSpeed (double);
 
     // Sorted by beat, then stem, then position-before-shot.
     class EventList

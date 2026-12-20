@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "a3t/Events.h"
+#include "a3t/Model.h"
 #include "a3t/Quantise.h"
 
 #include <gtest/gtest.h>
@@ -61,7 +62,7 @@ TEST (Events, ShotRoundTripsAsToday)
 
     const auto written = toVar (*e);
     EXPECT_EQ (written["type"].toString(), "shot");
-    EXPECT_EQ ((double) written["speed"], 1.0);
+    EXPECT_EQ (written["speed"].toString(), "1/4");
     EXPECT_EQ (written["shape"].toString(), "ping");
     EXPECT_EQ (written["seed"].toString(), "123");
     const auto again = eventFromVar (written);
@@ -69,11 +70,40 @@ TEST (Events, ShotRoundTripsAsToday)
     EXPECT_TRUE (*again == *e);
 }
 
-TEST (Events, MissingSpeedIsOne)
+// Speeds are note values (2026-12-20): one cycle (an ORBIT lap, a CROSS or SCAT hop) per note value, whatever the
+// shot's length. A missing or unknown speed, a number of the retired x1/4..x4 set too, reads as the shape's default.
+TEST (Events, MissingSpeedIsTheShapesDefault)
 {
     const auto e = eventFromVar (parse (v1Shot));
     ASSERT_TRUE (e.has_value());
-    EXPECT_EQ (e->speed, 1.0);
+    EXPECT_EQ (e->speed, NoteValue::quarter) << "a CROSS hops every beat";
+    auto v = parse (v1Shot);
+    v.getDynamicObject()->setProperty ("shape", "orbit");
+    EXPECT_EQ (eventFromVar (v)->speed, NoteValue::oneBar) << "an ORBIT laps once a bar";
+    EXPECT_EQ (defaultRate (Shape::scat), NoteValue::quarter);
+}
+
+TEST (Events, ARetiredNumericSpeedReadsAsTheDefault)
+{
+    auto v = parse (v1Shot);
+    v.getDynamicObject()->setProperty ("speed", 2.0);
+    EXPECT_EQ (eventFromVar (v)->speed, NoteValue::quarter);
+    v.getDynamicObject()->setProperty ("speed", "1/7");
+    EXPECT_EQ (eventFromVar (v)->speed, NoteValue::quarter);
+}
+
+TEST (Events, SpeedRoundTripsAsItsToken)
+{
+    auto e = *eventFromVar (parse (v1Shot));
+    e.speed = NoteValue::sixteenthDotted;
+    const auto written = toVar (e);
+    EXPECT_EQ (written["speed"].toString(), "1/16d");
+    EXPECT_EQ (eventFromVar (written)->speed, NoteValue::sixteenthDotted);
+}
+
+TEST (Events, TheFormatVersionIsTwo)
+{
+    EXPECT_EQ (formatVersion, 2) << "speeds became note values";
 }
 
 // Height modulation (2026-12-15): four optional settings of a shot, written only when set, so every older file reads
@@ -84,7 +114,7 @@ TEST (Events, AnOlderShotHasNoElevationModulation)
     ASSERT_TRUE (e.has_value());
     EXPECT_FALSE (e->elevBase.has_value());
     EXPECT_FALSE (e->elevDepth.has_value());
-    EXPECT_EQ (e->elevRate, 1.0);
+    EXPECT_FALSE (e->elevRate.has_value()) << "unset: one cycle across the shot";
     EXPECT_FALSE (e->elevInvert);
     const auto written = toVar (*e);
     for (const auto* key : { "elevBase", "elevDepth", "elevRate", "elevInvert" })
@@ -96,12 +126,12 @@ TEST (Events, ElevationModulationRoundTrips)
     auto e = *eventFromVar (parse (v1Shot));
     e.elevBase = 20.0;
     e.elevDepth = 35.0;
-    e.elevRate = 0.5;
+    e.elevRate = NoteValue::eighthTriplet;
     e.elevInvert = true;
     const auto written = toVar (e);
     EXPECT_EQ ((double) written["elevBase"], 20.0);
     EXPECT_EQ ((double) written["elevDepth"], 35.0);
-    EXPECT_EQ ((double) written["elevRate"], 0.5);
+    EXPECT_EQ (written["elevRate"].toString(), "1/8t");
     EXPECT_TRUE ((bool) written["elevInvert"]);
     const auto again = eventFromVar (written);
     ASSERT_TRUE (again.has_value());
@@ -119,7 +149,7 @@ TEST (Events, ElevationModulationReadsInsideItsRanges)
     ASSERT_TRUE (e.has_value());
     EXPECT_EQ (*e->elevBase, maxElevationDegrees) << "base clamped to 0..90";
     EXPECT_EQ (*e->elevDepth, 0.0) << "depth clamped to 0..90";
-    EXPECT_EQ (e->elevRate, 1.0) << "a rate outside the set reads as x1";
+    EXPECT_FALSE (e->elevRate.has_value()) << "a number of the retired set reads as unset";
     o->setProperty ("elevBase", "high");
     o->setProperty ("elevDepth", std::nan (""));
     e = eventFromVar (v);
@@ -136,8 +166,6 @@ TEST (Events, BarsOutsideTheSetReadAsFour)
     v.getDynamicObject()->setProperty ("bars", 0.5);
     EXPECT_EQ (eventFromVar (v)->bars, 0.5);
     EXPECT_EQ (validBars (8.0), 8.0);
-    EXPECT_EQ (validSpeed (3.0), 1.0);
-    EXPECT_EQ (validSpeed (0.25), 0.25);
 }
 
 TEST (Events, SeedIsADecimalString)

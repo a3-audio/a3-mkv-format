@@ -149,14 +149,21 @@ TEST (Sidecar, AtomicSaveLeavesNoTemporaryFile)
     EXPECT_EQ (files[0], file);
 }
 
+// 3 (2026-12-20): its events carry note-value speeds, as a3t.json 2 does. A loose set's events file of the same
+// name (a3-analysis, version 2) must keep reading it as newer, so the two numbers stay apart.
+TEST (Sidecar, TheVersionIsThree)
+{
+    EXPECT_EQ (sidecarVersion, 3);
+}
+
 TEST (Sidecar, NewerVersionIsNotOverwritten)
 {
     TempFolder tmp;
     const auto file = tmp.dir.getChildFile ("t.a3events.json");
-    ASSERT_TRUE (file.replaceWithText ("{\"version\":3}"));
+    ASSERT_TRUE (file.replaceWithText ("{\"version\":4}"));
     EXPECT_EQ (loadSidecar (file).status, Status::newer);
     EXPECT_FALSE (saveSidecar (file, sampleSidecar()));
-    EXPECT_EQ (readAll (file), "{\"version\":3}");
+    EXPECT_EQ (readAll (file), "{\"version\":4}");
     EXPECT_FALSE (saveSidecar (file, Sidecar {}));   // an empty one does not delete it either
     EXPECT_TRUE (file.existsAsFile());
 }
@@ -339,12 +346,12 @@ TEST (Sidecar, StemsSectionRoundTripsAndOverlays)
     EXPECT_FALSE (overlay (base, none).stems[0].label.isNotEmpty());
 }
 
-// A newer minor version (still "version": 2) may add top-level keys; a3t keeps them.
+// A newer minor version (still "version": 3) may add top-level keys; a3t keeps them.
 TEST (Sidecar, UnknownTopLevelKeysSurviveSave)
 {
     TempFolder tmp;
     const auto file = tmp.dir.getChildFile ("t.a3events.json");
-    ASSERT_TRUE (file.replaceWithText (R"({"version":2,"based_on":{"uuid":"u","revision":1},
+    ASSERT_TRUE (file.replaceWithText (R"({"version":3,"based_on":{"uuid":"u","revision":1},
         "events":[],"future":{"a":1},"analysis":{"later":2,"bpm":120}})"));
     const auto loaded = loadSidecar (file);
     ASSERT_EQ (loaded.status, Status::ok);

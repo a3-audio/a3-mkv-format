@@ -20,8 +20,13 @@ namespace a3t
 
     // Position is meaning: audio track 0 is the Original, track n >= 1 is Stem n.
     juce::String trackName (int audioTrack);
-    constexpr int formatVersion = 1;   // a3t.json
-    constexpr int sidecarVersion = 2;
+    // a3t.json. 2 (2026-12-20): a shot's speed and elevRate are note-value tokens ("1/4", "1/8t", "2/1"), no longer
+    // the x1/4..x4 numbers of 1; a 1 file still reads, its speeds as the shape's default.
+    constexpr int formatVersion = 2;
+    // The sidecar. 3 (2026-12-20): its events carry the note-value speeds of a3t.json 2. It shares its name with a loose
+    // set's events file (a3-analysis, version 2), which reads a higher version as newer and leaves it alone: keep this
+    // number above that one.
+    constexpr int sidecarVersion = 3;
 
     struct Key
     {
