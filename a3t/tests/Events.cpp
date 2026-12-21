@@ -502,3 +502,43 @@ TEST (Events, WidthDefaultsToSixtyDegrees)
     EXPECT_EQ (WidthPoint{}.width, 60.0);
     EXPECT_EQ (StemPose{}.width, 60.0);
 }
+
+// Thumbs-up (2026-12-21): "this event is good", an optional mark the maintainer sets by hand. Written only when true;
+// a missing mark means "not rated", never "not good".
+TEST (Events, AnEventWithoutAThumbsUpIsNotRated)
+{
+    const auto e = eventFromVar (parse (v1Shot));
+    ASSERT_TRUE (e.has_value());
+    EXPECT_FALSE (e->good);
+    EXPECT_FALSE (toVar (*e).hasProperty ("good")) << "written only when set";
+}
+
+TEST (Events, AThumbsUpRoundTripsOnEveryKnownType)
+{
+    for (const auto make : { shotAt (1, 4.0), setposAt (1, 4.0, 10.0, 20.0) })
+    {
+        auto e = make;
+        e.good = true;
+        const auto written = toVar (e);
+        EXPECT_TRUE ((bool) written["good"]);
+        const auto again = eventFromVar (written);
+        ASSERT_TRUE (again.has_value());
+        EXPECT_TRUE (again->good);
+        EXPECT_TRUE (*again == e);
+    }
+}
+
+TEST (Events, TheThumbsUpDistinguishesEvents)
+{
+    auto a = shotAt (1, 4.0);
+    auto b = a;
+    b.good = true;
+    EXPECT_FALSE (a == b);
+}
+
+TEST (Events, ANonBooleanGoodReadsAsFalseNotAsAFailure)
+{
+    auto e = eventFromVar (parse (R"({"stem":1,"beat":8,"shape":"ping","bars":2,"reversed":false,"seed":"1","good":"yes"})"));
+    ASSERT_TRUE (e.has_value());
+    EXPECT_FALSE (e->good);
+}

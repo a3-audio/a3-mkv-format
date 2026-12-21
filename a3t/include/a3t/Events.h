@@ -56,6 +56,10 @@ namespace a3t
         double beat = 0.0;
         bool active = true;
         Origin origin = Origin::hand;
+        // Thumbs-up: the maintainer's mark "this one is good", set by hand in A3 Tunes' 3D edit view and kept with the
+        // event. Written only when true. False means "not rated", never "not good": there is no thumbs-down. The
+        // rules' own events are measured by the share that carries it, and a rules re-run keeps one that does.
+        bool good = false;
         // shot
         Shape shape = Shape::orbit;
         double bars = 4.0;

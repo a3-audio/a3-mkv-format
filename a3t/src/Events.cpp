@@ -225,7 +225,7 @@ namespace a3t
     bool operator== (const Event& a, const Event& b)
     {
         return a.type == b.type && a.stem == b.stem && a.beat == b.beat && a.active == b.active
-            && a.origin == b.origin && a.shape == b.shape && a.bars == b.bars && a.reversed == b.reversed
+            && a.origin == b.origin && a.good == b.good && a.shape == b.shape && a.bars == b.bars && a.reversed == b.reversed
             && a.speed == b.speed && a.seed == b.seed && a.elevBase == b.elevBase && a.elevDepth == b.elevDepth
             && a.elevRate == b.elevRate && a.elevInvert == b.elevInvert && a.azimuth == b.azimuth && a.elevation == b.elevation
             && a.width == b.width && a.path == b.path && a.widthPath == b.widthPath
@@ -267,6 +267,7 @@ namespace a3t
         e.beat = quantised (*beat);
         e.origin = *origin;
         e.active = v.hasProperty ("active") ? (bool) v["active"] : true;
+        e.good = v["good"].isBool() && (bool) v["good"];
         if (e.type == EventType::unknown)
             e.raw = v;
         if (! readTypeFields (v, e))
@@ -336,6 +337,8 @@ namespace a3t
                 }));
         }
         o->setProperty ("active", e.active);
+        if (e.good)
+            o->setProperty ("good", true);
         o->setProperty ("origin", e.origin == Origin::prepared ? "prepared" : "hand");
         return juce::var (o);
     }

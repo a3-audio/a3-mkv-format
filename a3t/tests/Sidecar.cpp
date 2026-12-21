@@ -76,6 +76,20 @@ TEST (Sidecar, NameRuleDropsFinalExtension)
     EXPECT_EQ (sidecarFileFor (dir.getChildFile ("x.flac")).getParentDirectory(), dir);
 }
 
+TEST (Sidecar, AThumbsUpSurvivesSaveAndLoad)
+{
+    TempFolder tmp;
+    const auto file = tmp.dir.getChildFile ("t.a3events.json");
+    auto s = sampleSidecar();
+    (*s.events)[1].good = true;
+    ASSERT_TRUE (saveSidecar (file, s));
+    const auto loaded = loadSidecar (file);
+    ASSERT_EQ (loaded.status, Status::ok);
+    ASSERT_EQ (loaded.sidecar.events->size(), 2u);
+    EXPECT_FALSE ((*loaded.sidecar.events)[0].good);
+    EXPECT_TRUE ((*loaded.sidecar.events)[1].good);
+}
+
 TEST (Sidecar, SaveLoadRoundTrip)
 {
     TempFolder tmp;
