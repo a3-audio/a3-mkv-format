@@ -6,6 +6,12 @@
 #include "a3t/Reader.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace a3t
 {
@@ -181,5 +187,145 @@ WriteResult addToTrack (const juce::File& given, const TrackAdditions& additions
     if (const auto error = checkValues (data); error.isNotEmpty())
         return failure ("cannot add to " + given.getFullPathName() + ": " + error);
     return rewrite (given, data, additions.attachments);
+}
+
+namespace
+{
+    // flock on "<file>.lock" beside the file, as a3-analysis' FileLock does it: waits for the holder, lets go with
+    // the process. A folder that refuses the lock file leaves the guard without a lock (held() is false).
+    class FileLockGuard
+    {
+    public:
+        explicit FileLockGuard (const juce::File& file)
+        {
+            const auto path = file.getSiblingFile (file.getFileName() + ".lock").getFullPathName();
+            descriptor = ::open (path.toRawUTF8(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+            if (descriptor >= 0 && ::flock (descriptor, LOCK_EX) != 0)
+            {
+                ::close (descriptor);
+                descriptor = -1;
+            }
+        }
+        ~FileLockGuard()
+        {
+            if (descriptor < 0)
+                return;
+            ::flock (descriptor, LOCK_UN);
+            ::close (descriptor);
+        }
+        FileLockGuard (const FileLockGuard&) = delete;
+        FileLockGuard& operator= (const FileLockGuard&) = delete;
+        bool held() const { return descriptor >= 0; }
+
+    private:
+        int descriptor = -1;
+    };
+
+    struct StemInput
+    {
+        SourceInfo info;
+        juce::int64 frames = 0;
+    };
+    using StemInputs = std::array<StemInput, numStems>;
+
+    // Every stem readable, at the file's rate and within the tolerance of its length.
+    juce::String readStems (const AddStemsRequest& request, int rate, juce::int64 frames, StemInputs& inputs)
+    {
+        for (int s = 0; s < numStems; ++s)
+        {
+            const auto& file = request.stems[(size_t) s];
+            const auto name = trackName (s + 1);
+            if (file == juce::File())
+                return "no file given for " + name + " (all four stems are needed)";
+            const auto info = probeAudio (file);
+            const auto counted = info ? countFrames (file) : std::nullopt;
+            if (! counted)
+                return "cannot read " + name + ": " + file.getFullPathName();
+            if (info->sampleRate != rate)
+                return name + " is at " + juce::String (info->sampleRate) + " Hz, the file at " + juce::String (rate)
+                       + " Hz; add stems at the file's rate";
+            if (std::abs (*counted - frames) > request.lengthToleranceFrames)
+                return name + " is " + juce::String (*counted) + " frames long, the original " + juce::String (frames)
+                       + " (tolerance " + juce::String (request.lengthToleranceFrames) + ")";
+            inputs[(size_t) s] = { *info, *counted };
+        }
+        return {};
+    }
+
+    // As the writer does it in keep mode: FLAC with millisecond blocks of the exact length is copied, anything else
+    // encoded at its kept depth and cut or padded to the length.
+    std::unique_ptr<TrackSource> stemSourceFor (const juce::File& file, const StemInput& in, int rate, juce::int64 frames)
+    {
+        if (in.info.codecName == "flac" && in.frames == frames && hasMillisecondFlacBlocks (file))
+            return copyPackets (file);
+        return encodeFlac (file, rate, in.info.bitDepth <= 16 ? 16 : 24, frames);
+    }
+
+    AddStemsResult addStemsLocked (const juce::File& a3mkv, const AddStemsRequest& request)
+    {
+        const auto fail = [&] (const juce::String& why)
+        {
+            AddStemsResult result;
+            result.error = "cannot add stems to " + a3mkv.getFullPathName() + ": " + why;
+            return result;
+        };
+        const auto existing = openTrack (a3mkv);
+        if (const auto error = checkRewritable (a3mkv, existing, existing.data); error.isNotEmpty())
+            return fail (error);
+        if (existing.layout.audioTracks != 1)
+            return fail ("the file holds " + juce::String (existing.layout.stemCount()) + " stems already");
+        const auto rate = existing.layout.sampleRate;
+        const auto frames = countFrames (a3mkv, 0);
+        if (! frames)
+            return fail ("cannot count the frames of the original");
+        StemInputs inputs;
+        if (const auto error = readStems (request, rate, *frames, inputs); error.isNotEmpty())
+            return fail (error);
+        constexpr int audioTracks = 1 + numStems;
+        if (const auto error = checkAnalysisFits (request.attachments, audioTracks, *frames, rate); error.isNotEmpty())
+            return fail (error);
+
+        std::vector<Attachment> attachments;
+        if (const auto error = readAttachments (a3mkv, attachments); error.isNotEmpty())
+            return fail (error);
+        const auto isWaveform = [] (const Attachment& a) { return a.filename == waveformAttachment; };
+        const auto hadWaveform = std::any_of (attachments.begin(), attachments.end(), isWaveform);
+        attachments.erase (std::remove_if (attachments.begin(), attachments.end(), isWaveform), attachments.end());
+        putAnalysis (request.attachments, attachments);
+
+        TemporaryFile temporary (a3mkv);
+        if (! temporary.exists())
+            return fail (cannotCreateTemporary (a3mkv));
+        Sources sources;
+        sources.push_back (copyPackets (a3mkv, 0));
+        for (int s = 0; s < numStems; ++s)
+            sources.push_back (stemSourceFor (request.stems[(size_t) s], inputs[(size_t) s], rate, *frames));
+        for (size_t i = 0; i < sources.size(); ++i)
+            if (sources[i] == nullptr)
+                return fail ("cannot prepare " + trackName ((int) i));
+
+        auto data = existing.data;
+        data.revision += 1;
+        if (request.labels)
+            for (size_t s = 0; s < numStems; ++s)
+                data.stems[s].label = (*request.labels)[s];
+        if (request.stemSource)
+            data.stemSource = request.stemSource;
+        if (const auto error = fileFacts (a3mkv, existing.data.track.audio, *frames, rate, data.track.audio); error.isNotEmpty())
+            return fail (error);
+
+        AddStemsResult result;
+        static_cast<WriteResult&> (result) = writeVerified (temporary, a3mkv, sources, data, attachments, *frames, rate,
+                                                            std::nullopt, defaultHeadReserve);
+        result.droppedWaveform = result.ok && hadWaveform && ! request.attachments.waveform;
+        return result;
+    }
+}
+
+AddStemsResult addStems (const juce::File& given, const AddStemsRequest& request)
+{
+    const auto a3mkv = resolvedTarget (given);
+    const FileLockGuard lock (a3mkv);
+    return addStemsLocked (a3mkv, request);
 }
 }
