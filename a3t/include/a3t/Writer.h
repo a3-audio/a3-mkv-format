@@ -7,6 +7,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
+#include <optional>
 #include <vector>
 
 namespace a3t
@@ -102,6 +104,43 @@ namespace a3t
     // pointers only (revision included). Refused, with the file untouched, when there is nothing to add, a value fails
     // checkValues, a grid method is given for a file without analysis.grid, or as addAttachments refuses.
     WriteResult addToTrack (const juce::File& a3mkv, const TrackAdditions&);
+
+    // How far a stem may be from the original's length and still be added: a separator pads to its model's block
+    // size, so its stems come back a few frames off. 2048 frames is 46 ms at 44.1 kHz; a stem further off is the
+    // wrong stem, not a padded one.
+    constexpr juce::int64 defaultStemLengthTolerance = 2048;
+
+    // The four stems of a track whose file holds the original only (Plan zero: the track enters the library after its
+    // first analysis, the separated stems arrive later).
+    struct AddStemsRequest
+    {
+        std::array<juce::File, numStems> stems;   // Stem 1..4, all four required, any format the writer reads
+        std::optional<std::array<juce::String, numStems>> labels;   // a3t.json stems[n].label; unset keeps the file's
+        std::optional<StemSource> stemSource;     // replaces a3t.json's stemSource; unset keeps the file's
+        // The waveform of the five-track file (the file's own covers the original alone and is dropped either way:
+        // waveform.bin must cover every audio track) and the stems' section features. Both must fit the file.
+        AnalysisAttachments attachments;
+        juce::int64 lengthToleranceFrames = defaultStemLengthTolerance;
+    };
+
+    struct AddStemsResult : WriteResult
+    {
+        bool droppedWaveform = false;   // the file's single-track waveform.bin went; the caller computes a new one
+    };
+
+    // Adds Stem 1..4 to an existing .a3mkv that holds the original only, as a freshly written five-track file would
+    // hold them (FLAC, named by position, at the original's rate; a stem that is not FLAC with millisecond blocks, or
+    // not the original's exact length, is encoded to FLAC at its depth, cut or padded with silence to that length).
+    // The original's packets are copied; a3t.json keeps every field, the sidecar beside the file is not touched, and
+    // revision is one higher. The file is written to a unique temporary beside it, verified as in writeTrack and
+    // renamed over it (mode, owner and symlinks as there); on any failure it is untouched and the temporary is gone.
+    // Refused, with the file untouched, when it does not open as status ok with a clean a3t.json (a rewrite does not
+    // repair), already holds stems (it is not changed twice), a stem is missing or unreadable, a stem's sample rate is
+    // not the file's, or a stem's length is further from the original's than lengthToleranceFrames.
+    // Holds an exclusive flock on "<file>.lock" beside the file for the whole operation and waits for another holder
+    // (the convention of a3-analysis' FileLock); a folder that refuses the lock file is written without it. The lock
+    // file stays. rewriteMetadata does not take this lock: callers that edit the same file concurrently take it too.
+    AddStemsResult addStems (const juce::File& a3mkv, const AddStemsRequest&);
 
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the
     // original flagged default, stems (tracks 1 and up) FLAC, all exactly as long as the original (decoded), an a3t.json
