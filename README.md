@@ -75,6 +75,14 @@ does (every audio track copied packet for packet, the same refusals), and change
 `revision`. Both commands check a blob against the file before writing: a waveform must cover every audio track and be
 within one column of the file's length, and no feature frame may start after the file's end.
 
+`addStems` (library only, no CLI command) adds Stem 1 to 4 to a file that holds the original alone, which is what a
+track is after its first analysis and before its separation. The file ends as a freshly written five-track one:
+the original's packets copied, the stems FLAC at the original's rate and exact length (a stem up to
+`defaultStemLengthTolerance`, 2048 frames, off is cut or padded; further off, another rate, or a file that already has
+stems is refused), a3t.json unchanged but `revision + 1` and, when given, the stem labels and `stemSource`, the sidecar
+untouched. The file's own `waveform.bin` covers the original alone and is dropped (`droppedWaveform`) unless the caller
+gives a five-track one. It writes beside the file and renames, under an flock on `<file>.lock` (waits for another holder).
+
 `merge`, `add` and `rewriteMetadata` copy the attachments they do not replace and verify the result, so a file that
 carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode) is refused by that
 verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
