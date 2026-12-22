@@ -83,7 +83,9 @@ the original's packets copied, the stems FLAC at the original's rate and exact l
 `defaultStemLengthTolerance`, 2048 frames, off is cut or padded; further off, another rate, or a file that already has
 stems is refused), a3t.json unchanged but `revision + 1` and, when given, the stem labels and `stemSource`, the sidecar
 untouched. The file's own `waveform.bin` covers the original alone and is dropped (`droppedWaveform`) unless the caller
-gives a five-track one; its `levels.json`, if any, is dropped too (it cannot be of the new stems). It writes beside the file and renames, under an flock on `<file>.lock` (waits for another holder).
+gives a five-track one; its `levels.json`, if any, is dropped too (it cannot be of the new stems). It writes a temporary beside the file and renames it over the file, under an flock on the set's lock in the cache
+(`lockPathFor`, see *Outside the library* below; waits for another holder); without the cache folder it refuses and
+writes nothing.
 
 `merge`, `add` and `rewriteMetadata` copy the attachments they do not replace and verify the result, so a file that
 carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode, or a `levels.json` that is
@@ -295,11 +297,28 @@ This is StemDeck's `sections::Features` (`Sections.h`) as it is: frame `i` cover
 the sections are worked out from them again whenever Grid Adjust moves the downbeat. 180000 frames is StemDeck's
 own cache cap (six hours at 500 BPM). `verify`: no frame starts after the end of the file.
 
+### Outside the library
+
+The music library holds the sets and nothing else: no lock, no cache, no set-aside file. What the tools keep about a
+set lies in one cache folder, defined in `a3t/Cache.h` and used by a3t, a3-analysis and A³ Tunes alike:
+`$A3_CACHE_DIR` if set (the test runners set it to a folder of their own), else `$XDG_CACHE_HOME/a3`, else
+`~/.cache/a3`. A file's key is the SHA-256 of its canonical path (symlinks resolved), so one file reached by two names
+has one key.
+
+| Path | What |
+|---|---|
+| `locks/<key>.lock` | the write lock of a set (`lockPathFor`); stays after use, never removed while someone may wait on it |
+| `levels/<key of the first stem>.json` | a loose set's levels document (`levelsCacheFor`) |
+| `folded/<key>-<name>.folded-<date>-<time>` | a sidecar or levels file a fold took into its set (`foldedPathFor`, `moveIntoCache`) |
+
+A temporary that a write keeps beside the file while it runs (so the rename stays on one file system) is gone when the
+write ends, also when it fails.
+
 ### `levels.json`
 
 The stems' levels, as a3-analysis measures them for its event rules (`StemLevelsFile.h`): per stem and window of
 0.1 s the level and the level above 4 kHz in whole dB, under a key of the audio they were measured from. It is the
-document a loose set keeps beside its stems as `<name>.a3analysis.json`; an `.a3mkv` keeps it inside, so a copied
+document a loose set keeps in the cache (`levelsCacheFor`, see *Outside the library*); an `.a3mkv` keeps it inside, so a copied
 file carries it and no file lies beside it. MIME type `application/json`, pointed to as the others:
 
 ```json
