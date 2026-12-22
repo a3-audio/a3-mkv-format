@@ -161,7 +161,7 @@ WriteResult rewriteMetadataWhole (const juce::File& given, const A3tData& data)
     return rewrite (given, data, {}, false);
 }
 
-WriteResult rewriteMetadataWhole (const juce::File& given, const A3tData& data, const AnalysisAttachments& attachments)
+WriteResult rewriteMetadataWholeWith (const juce::File& given, const A3tData& data, const AnalysisAttachments& attachments)
 {
     return rewrite (given, data, attachments, false);
 }

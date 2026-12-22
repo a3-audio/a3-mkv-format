@@ -240,7 +240,7 @@ TEST (Levels, AWholeRewriteCanStoreThemWithNewMetadataAndKeepsAHardLinkedOldFile
     data.track.title = "With levels";
     AnalysisAttachments add;
     add.levels = document;
-    const auto result = rewriteMetadataWhole (file, data, add);
+    const auto result = rewriteMetadataWholeWith (file, data, add);
     ASSERT_TRUE (result.ok) << result.error;
     EXPECT_NE (inodeOf (file), inode);
     EXPECT_EQ (readLevels (file), document);

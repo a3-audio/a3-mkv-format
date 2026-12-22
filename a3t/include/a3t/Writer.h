@@ -82,9 +82,10 @@ namespace a3t
     // before keeps the file as it was. For a caller that needs that way back; it copies the audio and takes seconds.
     WriteResult rewriteMetadataWhole (const juce::File& a3mkv, const A3tData& data);
 
+    // (Its own name, not an overload: a caller binds rewriteMetadataWhole to a std::function.)
     // rewriteMetadataWhole with `attachments` put in place of the file's of the same name (and the rest kept), as
     // addAttachments stores them: a caller that keeps a hard link as its way back can store analysis too.
-    WriteResult rewriteMetadataWhole (const juce::File& a3mkv, const A3tData& data, const AnalysisAttachments& attachments);
+    WriteResult rewriteMetadataWholeWith (const juce::File& a3mkv, const A3tData& data, const AnalysisAttachments& attachments);
 
     // Stores the given waveform.bin and/or sections.bin in an existing .a3mkv, replacing an attachment of the same name
     // and keeping the rest; a3t.json gains the pointers and is otherwise unchanged (revision included, so the rig's
