@@ -37,13 +37,14 @@ a3t build --no-original --stem1 s1.flac --stem2 s2.flac --out two.a3mkv   # trac
 a3t build --original o.flac --stem1 s1.flac ... --stem6 s6.flac --out six.a3mkv   # up to --stem16
 a3t build ... --waveform waveform.bin --features sections.bin   # with the analysis attachments (below)
 a3t add song.a3mkv --waveform waveform.bin --features sections.bin   # add or replace them; audio copied, not re-encoded
+a3t add song.a3mkv --levels levels.json   # the stems' levels document (below), stored as it is
 a3t build ... --stem-source a3-stem-separator --model-set space4 --separator-version v0.3-12-gabc1234 \
           --created-at 2026-10-29T19:24:10Z --grid-method btrack   # how the stems and the grid were made (below)
 a3t add song.a3mkv --stem-source loose-files [--grid-method manual]  # set them on an existing file, alone or with the blobs
 a3t build ... --tag REPLAYGAIN_TRACK_GAIN=-7.64 --tag COPYRIGHT=...  # the source file's tags (below), repeatable
 a3t add song.a3mkv --tag URL=https://... --tag UPC=...              # replace all of the file's tags with these
 a3t info song.a3mkv                      # a3t.json (sidecar applied), status, tracks, stems, original,
-                                         # waveform, sections, tags, rate, frames
+                                         # waveform, sections, levels, tags, rate, frames
 a3t verify song.a3mkv                    # the writer's checks: names, FLAC stems, exact lengths, a3t.json
 a3t merge song.a3mkv --list              # what the rig changed in the sidecar
 a3t merge song.a3mkv --take all          # take it into the file (or none / KEY,KEY); removes the sidecar
@@ -67,10 +68,11 @@ per second of music. The loose files given with `--compare` must share sample ra
 Audio track 0 is `Original` (the original, or digital silence when built with `--no-original`), then `Stem 1` to
 `Stem 16` (FLAC), 1 to 17 tracks, all exactly as long. Position is meaning; StemDeck plays stems 1 to 4.
 The `a3t.json` attachment (metadata, cues, loops, A³ Motion events), plus tags and chapters derived from it;
-optionally a cover (`cover.jpg`/`cover.png`) and the analysis attachments `waveform.bin` and `sections.bin` (below).
+optionally a cover (`cover.jpg`/`cover.png`) and the analysis attachments `waveform.bin`, `sections.bin` and
+`levels.json` (below).
 What the rig edits goes beside the file in `<name>.a3events.json` (sidecar) until `a3t merge` takes it in.
 
-`add` takes either option or both; an attachment of the same name is replaced, the other kept. It goes the way `merge`
+`add` takes any of `--waveform`, `--features` and `--levels`; an attachment of the same name is replaced, the others kept. It goes the way `merge`
 does (every audio track copied packet for packet, the same refusals), and changes nothing else in a3t.json, not even
 `revision`. Both commands check a blob against the file before writing: a waveform must cover every audio track and be
 within one column of the file's length, and no feature frame may start after the file's end.
@@ -81,11 +83,11 @@ the original's packets copied, the stems FLAC at the original's rate and exact l
 `defaultStemLengthTolerance`, 2048 frames, off is cut or padded; further off, another rate, or a file that already has
 stems is refused), a3t.json unchanged but `revision + 1` and, when given, the stem labels and `stemSource`, the sidecar
 untouched. The file's own `waveform.bin` covers the original alone and is dropped (`droppedWaveform`) unless the caller
-gives a five-track one. It writes beside the file and renames, under an flock on `<file>.lock` (waits for another holder).
+gives a five-track one; its `levels.json`, if any, is dropped too (it cannot be of the new stems). It writes beside the file and renames, under an flock on `<file>.lock` (waits for another holder).
 
 `merge`, `add` and `rewriteMetadata` copy the attachments they do not replace and verify the result, so a file that
-carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode) is refused by that
-verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
+carries a `waveform.bin` or `sections.bin` of a newer version (or one that does not decode, or a `levels.json` that is
+not a JSON object) is refused by that verification and left as it was; nothing is written. A pointer in a3t.json whose attachment the file does not carry
 is dropped by `merge`, `add` and `rewriteMetadata`, since the writer sets the pointers from the attachments it writes.
 
 ## Source tags (format v1.3)
@@ -293,6 +295,26 @@ This is StemDeck's `sections::Features` (`Sections.h`) as it is: frame `i` cover
 the sections are worked out from them again whenever Grid Adjust moves the downbeat. 180000 frames is StemDeck's
 own cache cap (six hours at 500 BPM). `verify`: no frame starts after the end of the file.
 
+### `levels.json`
+
+The stems' levels, as a3-analysis measures them for its event rules (`StemLevelsFile.h`): per stem and window of
+0.1 s the level and the level above 4 kHz in whole dB, under a key of the audio they were measured from. It is the
+document a loose set keeps beside its stems as `<name>.a3analysis.json`; an `.a3mkv` keeps it inside, so a copied
+file carries it and no file lies beside it. MIME type `application/json`, pointed to as the others:
+
+```json
+"analysis": { "levels": { "attachment": "levels.json", "version": 1 } }
+```
+
+a3t stores the text as given and checks only that it is a JSON object within limits counted before it is parsed
+(`levelsShapeProblem`: nested no deeper than 8, at most 2^21 values, at most 64 keys in an object and in all) and its
+cap (4 MiB, about 3 h 30 min, below); what the object holds is a3-analysis' to read. Its own `key` is no business of a3t's either, but a3t gives what
+it is made from: `audioIdentity (file)` is the file's uuid, its exact length and per audio track the codec, rate,
+channels and the codec's own header (FLAC's STREAMINFO, with the stream's sample count and the MD5 of its samples),
+read from the head alone. Every metadata rewrite copies the tracks bit for bit and keeps it; `addStems` or a file
+built anew changes it. `addStems` drops the file's `levels.json`. An older a3t keeps the pointer as an unknown key and
+copies the attachment as any other, so its rewrites keep both.
+
 A reader that meets a version it does not know (or a blob that does not decode) treats the attachment as absent.
 
 ## Limits when reading
@@ -383,6 +405,7 @@ a cold disk it reads the whole file (4 to 5 s for a library file).
 | `a3t.json` | 8 MiB (8388608 bytes) | The largest legitimate a3t.json, every list at its cap (below) and every tag at its longest, is 2.0 MB; four times that leaves room for long free-text fields. |
 | `waveform.bin` | 12 MiB (12582912 bytes) | 150 columns per second (the suggested rate) for the original and four stems over two hours: 16 + 5 x 150 x 7200 x 2 = 10800016 bytes, plus a sixth. More tracks or columns fit for proportionally shorter tracks: 17 tracks at 150 columns per second up to 41 minutes. |
 | `sections.bin` | 5760032 bytes | The format's own maximum: 32 + 180000 frames x 32 (two hours at 180 BPM need 691232). |
+| `levels.json` | 4 MiB (4194304 bytes) | 0.1 s windows, four stems, two lists each, at most 4 bytes a value: two hours are 2.3 MB, 3 h 30 min at most 4032000 bytes. It is the cap an a3t before `levels.json` gives an attachment it does not know, so such a reader (the rig's) still opens every file that carries one. A longer set keeps its levels out of the file and has them measured when they are needed. |
 | any other (`cover.jpg`, `cover.png`, unknown) | 4 MiB | A cover is rarely above 1 MB. |
 | all of the file's metadata together | 20 MiB | Every top-level element libav reads at open (attachments, tags, chapters, track headers, cues), the audio clusters excepted. It covers a waveform at its cap, two hours of sections, the largest legitimate a3t.json and a cover at its cap (19504178 bytes, 18.6 MiB), and keeps one open under about 140 MB (measured: 129 MB for `a3t info` on such a file). |
 
