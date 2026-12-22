@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "a3t/Cache.h"
 #include "a3t/Writer.h"
 
 #include "WriteSteps.h"
@@ -196,15 +197,17 @@ WriteResult addToTrack (const juce::File& given, const TrackAdditions& additions
 
 namespace
 {
-    // flock on "<file>.lock" beside the file, as a3-analysis' FileLock does it: waits for the holder, lets go with
-    // the process. A folder that refuses the lock file leaves the guard without a lock (held() is false).
+    // flock on the set's lock in the cache (lockPathFor), as a3-analysis' FileLock takes it in Tunes: waits for the
+    // holder, lets go with the process. Never a lock beside the set: without the cache folder, held() is false and
+    // the write is refused.
     class FileLockGuard
     {
     public:
-        explicit FileLockGuard (const juce::File& file)
+        explicit FileLockGuard (const juce::File& file) : path (lockPathFor (file))
         {
-            const auto path = file.getSiblingFile (file.getFileName() + ".lock").getFullPathName();
-            descriptor = ::open (path.toRawUTF8(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+            if (path == juce::File())
+                return;
+            descriptor = ::open (path.getFullPathName().toRawUTF8(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
             if (descriptor >= 0 && ::flock (descriptor, LOCK_EX) != 0)
             {
                 ::close (descriptor);
@@ -221,8 +224,15 @@ namespace
         FileLockGuard (const FileLockGuard&) = delete;
         FileLockGuard& operator= (const FileLockGuard&) = delete;
         bool held() const { return descriptor >= 0; }
+        // Why it is not held, for the refusal.
+        juce::String why() const
+        {
+            return path == juce::File() ? "the cache folder " + cacheDir().getFullPathName() + " cannot be made"
+                                        : "cannot open " + path.getFullPathName();
+        }
 
     private:
+        juce::File path;
         int descriptor = -1;
     };
 
@@ -334,6 +344,13 @@ AddStemsResult addStems (const juce::File& given, const AddStemsRequest& request
 {
     const auto a3mkv = resolvedTarget (given);
     const FileLockGuard lock (a3mkv);
+    if (! lock.held())
+    {
+        AddStemsResult refused;
+        refused.error = "cannot add stems to " + a3mkv.getFullPathName() + ": no write lock outside the library ("
+                        + lock.why() + "); nothing written";
+        return refused;
+    }
     return addStemsLocked (a3mkv, request);
 }
 }

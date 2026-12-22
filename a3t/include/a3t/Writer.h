@@ -143,9 +143,10 @@ namespace a3t
     // Refused, with the file untouched, when it does not open as status ok with a clean a3t.json (a rewrite does not
     // repair), already holds stems (it is not changed twice), a stem is missing or unreadable, a stem's sample rate is
     // not the file's, or a stem's length is further from the original's than lengthToleranceFrames.
-    // Holds an exclusive flock on "<file>.lock" beside the file for the whole operation and waits for another holder
-    // (the convention of a3-analysis' FileLock); a folder that refuses the lock file is written without it. The lock
-    // file stays. rewriteMetadata does not take this lock: callers that edit the same file concurrently take it too.
+    // Holds an exclusive flock on the set's lock in the cache (lockPathFor, Cache.h; never a file beside the set) for
+    // the whole operation and waits for another holder; refused, with nothing written, when that lock cannot be taken
+    // (no cache folder). The lock file stays in the cache. rewriteMetadata does not take this lock: callers that edit
+    // the same file concurrently take it too.
     AddStemsResult addStems (const juce::File& a3mkv, const AddStemsRequest&);
 
     // The writer's own checks on an existing file: 1 to 17 audio tracks named by position (Original, Stem 1..16), only the

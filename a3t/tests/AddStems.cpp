@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Raphael Eismann
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "a3t/Cache.h"
 #include "a3t/Reader.h"
 #include "a3t/Sidecar.h"
 #include "a3t/Writer.h"
@@ -14,6 +15,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <thread>
 
@@ -312,7 +314,7 @@ TEST (AddStems, WaitsForAnotherWriterHoldingTheFilesLock)
     TempDir t;
     const auto file = originalOnlyFile (t);
     const auto request = requestFor (t);
-    const auto lockPath = file.getSiblingFile (file.getFileName() + ".lock").getFullPathName();
+    const auto lockPath = lockPathFor (file).getFullPathName();
     const auto holder = ::open (lockPath.toRawUTF8(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     ASSERT_GE (holder, 0);
     ASSERT_EQ (::flock (holder, LOCK_EX), 0);
@@ -329,4 +331,41 @@ TEST (AddStems, WaitsForAnotherWriterHoldingTheFilesLock)
     adder.join();
     EXPECT_TRUE (result.ok) << result.error;
     EXPECT_EQ (openTrack (file).layout.audioTracks, 1 + numStems);
+}
+
+TEST (AddStems, LeavesNoLockOrAnyOtherFileBesideTheSet)
+{
+    TempDir t;
+    const auto file = originalOnlyFile (t);
+    const auto request = requestFor (t);
+    const auto before = t.dir.findChildFiles (juce::File::findFilesAndDirectories, false, "*");
+    const auto result = addStems (file, request);
+    ASSERT_TRUE (result.ok) << result.error;
+    const auto after = t.dir.findChildFiles (juce::File::findFilesAndDirectories, false, "*");
+    juce::StringArray beforeNames, afterNames;
+    for (const auto& f : before)
+        beforeNames.add (f.getFileName());
+    for (const auto& f : after)
+        afterNames.add (f.getFileName());
+    beforeNames.sort (false);
+    afterNames.sort (false);
+    EXPECT_EQ (afterNames, beforeNames);
+    EXPECT_TRUE (lockPathFor (file).existsAsFile());   // the lock lies in the cache, and may stay there
+}
+
+TEST (AddStems, IsRefusedWhenTheLockCannotBeTakenOutsideTheLibrary)
+{
+    TempDir t, cache;
+    const auto file = originalOnlyFile (t);
+    const auto request = requestFor (t);
+    const auto blocker = cache.dir.getChildFile ("file");
+    blocker.replaceWithText ("not a folder");
+    const auto old = juce::String::fromUTF8 (std::getenv ("A3_CACHE_DIR"));
+    ::setenv ("A3_CACHE_DIR", blocker.getChildFile ("a3").getFullPathName().toRawUTF8(), 1);
+    const auto result = addStems (file, request);
+    ::setenv ("A3_CACHE_DIR", old.toRawUTF8(), 1);
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.error.contains ("lock")) << result.error;
+    EXPECT_EQ (openTrack (file).layout.audioTracks, 1);
+    EXPECT_FALSE (file.getSiblingFile (file.getFileName() + ".lock").exists());
 }
