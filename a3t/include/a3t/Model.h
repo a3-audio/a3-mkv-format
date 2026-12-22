@@ -67,6 +67,7 @@ namespace a3t
         std::optional<Grid> grid;
         std::optional<Loudness> loudness;
         std::optional<AttachmentRef> waveform, sections;   // v1.1; a reader without them computes on load
+        std::optional<AttachmentRef> levels;               // format 2, added 2026-12: levels.json (a3-analysis)
         juce::var extra;
     };
 

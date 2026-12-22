@@ -329,6 +329,8 @@ namespace a3t
                 o->setProperty ("waveform", attachmentRefToVar (*a.waveform));
             if (a.sections)
                 o->setProperty ("sections", attachmentRefToVar (*a.sections));
+            if (a.levels)
+                o->setProperty ("levels", attachmentRefToVar (*a.levels));
             copyUnknown (*o, a.extra);
             return makeObject (o);
         }
@@ -348,7 +350,9 @@ namespace a3t
                 a.waveform = attachmentRefFromVar (v["waveform"]);
             if (v["sections"].getDynamicObject() != nullptr)
                 a.sections = attachmentRefFromVar (v["sections"]);
-            a.extra = unknownKeys (v, { "bpm", "key", "grid", "loudness", "waveform", "sections" });
+            if (v["levels"].getDynamicObject() != nullptr)
+                a.levels = attachmentRefFromVar (v["levels"]);
+            a.extra = unknownKeys (v, { "bpm", "key", "grid", "loudness", "waveform", "sections", "levels" });
             return a;
         }
 
@@ -516,7 +520,13 @@ namespace a3t
         // so UTF-8 needs no decoding): the first limit it breaks, or empty. Every ':' directly inside an object counts
         // as a key, the last string before it as its name, whatever stands between them: JUCE skips any character
         // iswspace() accepts there (0x09 to 0x0D, and Unicode spaces in a UTF-8 locale), so no whitespace list is kept.
-        juce::String jsonShapeProblem (const juce::String& text)
+        struct ShapeLimits
+        {
+            int depth, separators, objectKeys, distinctKeys;
+        };
+        constexpr ShapeLimits a3tJsonShape { maxJsonDepth, maxJsonSeparators, maxJsonObjectKeys, maxJsonDistinctKeys };
+
+        juce::String jsonShapeProblem (const juce::String& text, const ShapeLimits& limits)
         {
             const auto* bytes = text.toRawUTF8();
             const auto size = text.getNumBytesAsUTF8();
@@ -542,25 +552,25 @@ namespace a3t
                     stringPending = false;
                 if (c == '[' || c == '{')
                 {
-                    if ((int) keysPerLevel.size() >= maxJsonDepth)
-                        return "it nests deeper than " + juce::String (maxJsonDepth);
+                    if ((int) keysPerLevel.size() >= limits.depth)
+                        return "it nests deeper than " + juce::String (limits.depth);
                     keysPerLevel.push_back (c == '{' ? 0 : -1);
                 }
                 else if ((c == ']' || c == '}') && ! keysPerLevel.empty())
                     keysPerLevel.pop_back();
                 else if (c == ',' || c == ':')
                 {
-                    if (++separators > maxJsonSeparators)
-                        return "it has more than " + juce::String (maxJsonSeparators) + " values";
+                    if (++separators > limits.separators)
+                        return "it has more than " + juce::String (limits.separators) + " values";
                     if (c != ':' || keysPerLevel.empty() || keysPerLevel.back() < 0)
                         continue;
                     // Each string is hashed at most once, so hashing stays within the length of the text.
                     if (! keyBefore)
                         return "a ':' in an object has no key before it";
-                    if (++keysPerLevel.back() > maxJsonObjectKeys)
-                        return "an object has more than " + juce::String (maxJsonObjectKeys) + " keys";
-                    if (distinctKeys.insert (lastString).second && (int) distinctKeys.size() > maxJsonDistinctKeys)
-                        return "it has more than " + juce::String (maxJsonDistinctKeys) + " distinct keys";
+                    if (++keysPerLevel.back() > limits.objectKeys)
+                        return "an object has more than " + juce::String (limits.objectKeys) + " keys";
+                    if (distinctKeys.insert (lastString).second && (int) distinctKeys.size() > limits.distinctKeys)
+                        return "it has more than " + juce::String (limits.distinctKeys) + " distinct keys";
                 }
             }
             return {};
@@ -741,7 +751,14 @@ namespace a3t
         const auto bytes = (juce::int64) json.getNumBytesAsUTF8();
         if (bytes > maxJsonBytes)
             return "the JSON text is " + juce::String (bytes) + " bytes; the cap is " + juce::String (maxJsonBytes);
-        return jsonShapeProblem (json);
+        return jsonShapeProblem (json, a3tJsonShape);
+    }
+
+    juce::String levelsShapeProblem (const juce::String& text)
+    {
+        // A levels document holds a few keys and long lists of numbers: six hours of windows are 1728000 values.
+        constexpr ShapeLimits levelsLimits { 8, 1 << 21, 64, 64 };
+        return jsonShapeProblem (text, levelsLimits);
     }
 
     juce::var trackToVar (const TrackInfo& t)

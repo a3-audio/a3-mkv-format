@@ -82,6 +82,10 @@ namespace a3t
     // before keeps the file as it was. For a caller that needs that way back; it copies the audio and takes seconds.
     WriteResult rewriteMetadataWhole (const juce::File& a3mkv, const A3tData& data);
 
+    // rewriteMetadataWhole with `attachments` put in place of the file's of the same name (and the rest kept), as
+    // addAttachments stores them: a caller that keeps a hard link as its way back can store analysis too.
+    WriteResult rewriteMetadataWhole (const juce::File& a3mkv, const A3tData& data, const AnalysisAttachments& attachments);
+
     // Stores the given waveform.bin and/or sections.bin in an existing .a3mkv, replacing an attachment of the same name
     // and keeping the rest; a3t.json gains the pointers and is otherwise unchanged (revision included, so the rig's
     // sidecar still compares as before). Done as rewriteMetadata does it: the audio is copied packet for packet, and the
@@ -118,7 +122,8 @@ namespace a3t
         std::optional<std::array<juce::String, numStems>> labels;   // a3t.json stems[n].label; unset keeps the file's
         std::optional<StemSource> stemSource;     // replaces a3t.json's stemSource; unset keeps the file's
         // The waveform of the five-track file (the file's own covers the original alone and is dropped either way:
-        // waveform.bin must cover every audio track) and the stems' section features. Both must fit the file.
+        // waveform.bin must cover every audio track) and the stems' section features. Both must fit the file. The
+        // file's own levels.json is dropped too (it cannot be of these stems); `attachments.levels` stores new ones.
         AnalysisAttachments attachments;
         juce::int64 lengthToleranceFrames = defaultStemLengthTolerance;
     };

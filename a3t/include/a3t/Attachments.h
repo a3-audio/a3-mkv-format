@@ -11,14 +11,17 @@
 #include <vector>
 
 // The analysis a player would otherwise compute on load, stored beside the audio as two binary attachments
-// (format v1.1; the byte layouts are in the README). Both are optional: a file without them plays, and the
-// player computes what it needs. The library only stores and checks them; it computes neither.
+// (format v1.1; the byte layouts are in the README), and the stems' levels as a JSON document (levels.json, added within format 2).
+// All are optional: a file without them plays, and the player computes what it needs. The library only stores and
+// checks them; it computes none.
 namespace a3t
 {
     inline constexpr const char* waveformAttachment = "waveform.bin";
     inline constexpr const char* sectionsAttachment = "sections.bin";
+    inline constexpr const char* levelsAttachment = "levels.json";
     constexpr int waveformVersion = 1;
     constexpr int sectionsVersion = 1;
+    constexpr int levelsVersion = 1;   // of the attachment: a JSON object; its content is a3-analysis' (StemLevelsFile.h)
     constexpr int maxColumnsPerSecond = 1000;   // 2 s across 2000 px, StemDeck's closest zoom
     constexpr int sectionStems = numStems;      // the features are always of the four stems a deck plays
     constexpr int maxSectionFrames = 180000;    // a frame a beat: six hours at 500 BPM (StemDeck's cache cap)
@@ -54,8 +57,9 @@ namespace a3t
     {
         std::optional<Waveform> waveform;
         std::optional<SectionFeatures> sections;
+        std::optional<juce::String> levels;   // the levels document's text (decodeLevels must take it)
 
-        bool empty() const { return ! waveform && ! sections; }
+        bool empty() const { return ! waveform && ! sections && ! levels; }
     };
 
     // The attachment bytes of a well-formed value; check with waveformShape / sectionFeaturesShape first.
@@ -65,6 +69,10 @@ namespace a3t
     // Nothing for bytes that are not a well-formed version 1 blob (a newer version too: compute on load).
     std::optional<Waveform> decodeWaveform (const juce::MemoryBlock&);
     std::optional<SectionFeatures> decodeSectionFeatures (const juce::MemoryBlock&);
+
+    // A levels document: its text, when the bytes are UTF-8 within maxLevelsBytes, pass levelsShapeProblem (Limits.h)
+    // and parse as a JSON object; nothing otherwise. What the object holds is the business of its writer (a3-analysis).
+    std::optional<juce::String> decodeLevels (const juce::MemoryBlock&);
 
     // Whether the value can be stored at all: an error text, or empty.
     juce::String waveformShape (const Waveform&);
@@ -79,4 +87,5 @@ namespace a3t
     // the file's audio tracks. Never throws.
     std::optional<Waveform> readWaveform (const juce::File&);
     std::optional<SectionFeatures> readSectionFeatures (const juce::File&);
+    std::optional<juce::String> readLevels (const juce::File&);
 }

@@ -360,6 +360,8 @@ inline juce::File writeTestA3mkv (const juce::File& dir, int stems, bool silentO
             data.analysis.waveform = a3t::AttachmentRef { a.name, a3t::waveformVersion, {} };
         if (a.name == a3t::sectionsAttachment)
             data.analysis.sections = a3t::AttachmentRef { a.name, a3t::sectionsVersion, {} };
+        if (a.name == a3t::levelsAttachment)
+            data.analysis.levels = a3t::AttachmentRef { a.name, a3t::levelsVersion, {} };
     }
     const auto json = a3t::serialise (data).toStdString();
     const auto out = dir.getChildFile (fileName);

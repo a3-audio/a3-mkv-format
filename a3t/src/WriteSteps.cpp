@@ -117,17 +117,20 @@ WriteResult failure (const juce::String& error)
 
 void putAnalysis (const AnalysisAttachments& analysis, std::vector<Attachment>& attachments)
 {
-    const auto put = [&attachments] (const juce::String& filename, const juce::MemoryBlock& bytes)
+    const auto put = [&attachments] (const juce::String& filename, const juce::MemoryBlock& bytes,
+                                     const char* mimetype = "application/octet-stream")
     {
         attachments.erase (std::remove_if (attachments.begin(), attachments.end(),
                                            [&] (const Attachment& a) { return a.filename == filename; }),
                            attachments.end());
-        attachments.push_back ({ filename, "application/octet-stream", bytes });
+        attachments.push_back ({ filename, mimetype, bytes });
     };
     if (analysis.waveform)
         put (waveformAttachment, encodeWaveform (*analysis.waveform));
     if (analysis.sections)
         put (sectionsAttachment, encodeSectionFeatures (*analysis.sections));
+    if (analysis.levels)
+        put (levelsAttachment, { analysis.levels->toRawUTF8(), analysis.levels->getNumBytesAsUTF8() }, "application/json");
 }
 
 juce::String checkAnalysisFits (const AnalysisAttachments& analysis, int audioTracks, juce::int64 frames, int rate)
@@ -136,7 +139,11 @@ juce::String checkAnalysisFits (const AnalysisAttachments& analysis, int audioTr
         if (const auto error = checkWaveform (*analysis.waveform, audioTracks, frames, rate); error.isNotEmpty())
             return error;
     if (analysis.sections)
-        return checkSectionFeatures (*analysis.sections, frames, rate);
+        if (const auto error = checkSectionFeatures (*analysis.sections, frames, rate); error.isNotEmpty())
+            return error;
+    if (analysis.levels
+        && ! decodeLevels ({ analysis.levels->toRawUTF8(), analysis.levels->getNumBytesAsUTF8() }))
+        return juce::String (levelsAttachment) + " is not a JSON object within its limits";
     return {};
 }
 
@@ -314,10 +321,17 @@ namespace
             [&] (const Waveform& w) { return checkWaveform (w, audioTracks, frames, rate); });
         if (waveformError.isNotEmpty())
             return waveformError;
-        return checkAnalysisAttachment<SectionFeatures> (
+        const auto sectionsError = checkAnalysisAttachment<SectionFeatures> (
             format, analysis.sections, sectionsAttachment, sectionsVersion,
             [] (const juce::MemoryBlock& b) { return decodeSectionFeatures (b); },
             [&] (const SectionFeatures& f) { return checkSectionFeatures (f, frames, rate); });
+        if (sectionsError.isNotEmpty())
+            return sectionsError;
+        // The levels belong to the stems' audio, which a3t cannot judge: a document that decodes is all it asks.
+        return checkAnalysisAttachment<juce::String> (
+            format, analysis.levels, levelsAttachment, levelsVersion,
+            [] (const juce::MemoryBlock& b) { return decodeLevels (b); },
+            [] (const juce::String&) { return juce::String(); });
     }
 
     // What a reader relies on: named audio tracks in order, equally long, a3t.json, and the analysis attachments.
@@ -426,6 +440,7 @@ namespace
         };
         data.analysis.waveform = pointerTo (waveformAttachment, waveformVersion);
         data.analysis.sections = pointerTo (sectionsAttachment, sectionsVersion);
+        data.analysis.levels = pointerTo (levelsAttachment, levelsVersion);
         return data;
     }
 }

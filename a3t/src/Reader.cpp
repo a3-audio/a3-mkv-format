@@ -140,4 +140,33 @@ namespace a3t
         }
         return result;
     }
+
+std::optional<juce::String> audioIdentity (const juce::File& file)
+{
+    try
+    {
+        const auto opened = openTrack (file);
+        if (opened.status != Status::ok)
+            return std::nullopt;
+        const auto format = av::openFormat (file, nullptr, av::Input::a3mkv);
+        if (format == nullptr)
+            return std::nullopt;
+        juce::String identity;
+        identity << "a3mkv-audio 1|uuid=" << opened.data.uuid << "|frames=" << opened.layout.lengthFrames
+                 << "|tracks=" << opened.layout.audioTracks;
+        for (int track = 0; track < opened.layout.audioTracks; ++track)
+        {
+            const auto& p = *format->streams[audioStreamIndex (*format, track)]->codecpar;
+            identity << "|" << track << ":" << avcodec_get_name (p.codec_id) << "," << p.sample_rate << ","
+                     << p.ch_layout.nb_channels << ","
+                     << (p.extradata_size > 0 ? juce::String::toHexString (p.extradata, p.extradata_size, 0)
+                                              : juce::String());
+        }
+        return identity;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
 }

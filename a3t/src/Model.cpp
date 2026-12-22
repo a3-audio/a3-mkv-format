@@ -135,6 +135,7 @@ namespace a3t
         {
             return same (a.bpm, b.bpm) && same (a.key, b.key) && same (a.grid, b.grid)
                 && same (a.loudness, b.loudness) && same (a.waveform, b.waveform) && same (a.sections, b.sections)
+                && same (a.levels, b.levels)
                 && same (a.extra, b.extra);
         }
     }

@@ -1020,6 +1020,24 @@ TEST (Cli, AddAppendsWithoutTouchingTheAudio)
     EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
 }
 
+TEST (Cli, AddStoresALevelsDocumentAndInfoNamesIt)
+{
+    TempDir t;
+    const auto file = built (t);
+    EXPECT_TRUE (run (t, { "info", path (file) }).out.contains ("levels: none"));
+    const auto levels = writeMeta (t, "{\"version\":1,\"key\":\"k\",\"window\":0.1,\"stems\":[]}");
+    const auto a = run (t, { "add", path (file), "--levels", path (levels) });
+    ASSERT_EQ (a.exitCode, 0) << a.err;
+    EXPECT_TRUE (run (t, { "info", path (file) }).out.contains ("levels: levels.json, version 1"));
+    EXPECT_EQ (run (t, { "verify", path (file) }).exitCode, 0);
+
+    const auto before = bytesOf (file);
+    const auto bad = run (t, { "add", path (file), "--levels", path (writeMeta (t, "[1]")) });
+    EXPECT_EQ (bad.exitCode, 2);
+    EXPECT_TRUE (bad.err.contains ("--levels")) << bad.err;
+    EXPECT_EQ (bytesOf (file), before);
+}
+
 TEST (Cli, AddWithoutAnythingToAddIsAUsageError)
 {
     TempDir t;

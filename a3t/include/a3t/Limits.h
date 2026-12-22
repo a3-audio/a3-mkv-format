@@ -34,8 +34,15 @@ namespace a3t
     // 691232 bytes).
     constexpr juce::int64 maxSectionsBytes = 32 + (juce::int64) maxSectionFrames * 32;
 
+    // levels.json: 0.1 s windows of the four stems, a level and a brightness list each, at most 4 bytes a value ("-90,"):
+    // two hours are 2.3 MB, 3 h 30 min at most 4032000 bytes. The cap is the one an a3t before levels.json gives any
+    // attachment it does not know, so such a reader (the rig's) still opens every file that carries one.
+    constexpr juce::int64 maxLevelsBytes = 4 * mebibyte;
+    static_assert (maxLevelsBytes >= (juce::int64) (7 * 60 * 60 / 2) * 10 * numStems * 2 * 4);
+
     // The cover and any attachment a3t does not know (a cover is rarely above 1 MB).
     constexpr juce::int64 maxOtherAttachmentBytes = 4 * mebibyte;
+    static_assert (maxLevelsBytes <= maxOtherAttachmentBytes);
 
     // Everything libav reads into memory at open, summed: every top-level element of the file but the clusters
     // (the audio) and Void padding, so the attachments, tags, chapters, track headers and cues together. It covers a
@@ -106,4 +113,9 @@ namespace a3t
     // Why `json` is not handed to the parser (above maxJsonBytes, nested deeper than maxJsonDepth, or beyond one
     // of the structure counts); empty if it may be parsed.
     juce::String jsonLimitProblem (const juce::String& json);
+
+    // The same structure count for a levels document (levels.json), whose lists are long and keys few: nested deeper
+    // than 8, more than 2^21 values (six hours of windows are 1728000), more than 64 keys in an object or in all. Its
+    // size is checked against its cap.
+    juce::String levelsShapeProblem (const juce::String& text);
 }

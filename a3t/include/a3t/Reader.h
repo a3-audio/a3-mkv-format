@@ -40,4 +40,11 @@ namespace a3t
     // the one in its folder that names its uuid) belongs to it; otherwise data is unchanged and
     // `error` says why. Damaged and newer data never take a sidecar.
     OpenResult openTrackWithSidecar (const juce::File&);
+
+    // What the file's audio is, as text: its uuid, its exact length, and per audio track the codec, rate, channels and
+    // the codec's own header (for FLAC the STREAMINFO, which carries the stream's sample count and the MD5 of its
+    // samples). The same across every rewrite of the metadata (a3t.json, attachments, in place or whole: the tracks are
+    // copied bit for bit), another when a track is added, removed or encoded anew. Nothing when the file does not read
+    // as status ok. Reads the head only, never the audio. For a cache that belongs to the audio (a3-analysis' levels).
+    std::optional<juce::String> audioIdentity (const juce::File&);
 }

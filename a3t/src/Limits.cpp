@@ -14,6 +14,8 @@ juce::int64 attachmentCap (const juce::String& filename)
         return maxWaveformBytes;
     if (filename == sectionsAttachment)
         return maxSectionsBytes;
+    if (filename == levelsAttachment)
+        return maxLevelsBytes;
     return maxOtherAttachmentBytes;
 }
 

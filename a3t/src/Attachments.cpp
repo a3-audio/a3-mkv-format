@@ -3,6 +3,7 @@
 #include "a3t/Attachments.h"
 
 #include "AvPtr.h"
+#include "a3t/Limits.h"
 
 #include <cmath>
 #include <cstring>
@@ -265,6 +266,36 @@ std::optional<SectionFeatures> readSectionFeatures (const juce::File& file)
             return std::nullopt;
         const auto bytes = av::attachment (*format, sectionsAttachment);
         return bytes ? decodeSectionFeatures (*bytes) : std::nullopt;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+std::optional<juce::String> decodeLevels (const juce::MemoryBlock& bytes)
+{
+    if ((juce::int64) bytes.getSize() > maxLevelsBytes
+        || ! juce::CharPointer_UTF8::isValidString (static_cast<const char*> (bytes.getData()), (int) bytes.getSize()))
+        return std::nullopt;
+    auto text = juce::String::fromUTF8 (static_cast<const char*> (bytes.getData()), (int) bytes.getSize());
+    if (levelsShapeProblem (text).isNotEmpty())
+        return std::nullopt;
+    juce::var parsed;
+    if (juce::JSON::parse (text, parsed).failed() || parsed.getDynamicObject() == nullptr)
+        return std::nullopt;
+    return text;
+}
+
+std::optional<juce::String> readLevels (const juce::File& file)
+{
+    try
+    {
+        const auto format = av::openFormat (file, nullptr, av::Input::a3mkv);
+        if (format == nullptr)
+            return std::nullopt;
+        const auto bytes = av::attachment (*format, levelsAttachment);
+        return bytes ? decodeLevels (*bytes) : std::nullopt;
     }
     catch (...)
     {

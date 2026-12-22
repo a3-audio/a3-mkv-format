@@ -161,10 +161,15 @@ WriteResult rewriteMetadataWhole (const juce::File& given, const A3tData& data)
     return rewrite (given, data, {}, false);
 }
 
+WriteResult rewriteMetadataWhole (const juce::File& given, const A3tData& data, const AnalysisAttachments& attachments)
+{
+    return rewrite (given, data, attachments, false);
+}
+
 WriteResult addAttachments (const juce::File& given, const AnalysisAttachments& analysis)
 {
     if (analysis.empty())
-        return failure ("nothing to add to " + given.getFullPathName() + " (give a waveform, section features or both)");
+        return failure ("nothing to add to " + given.getFullPathName() + " (give a waveform, section features, levels or several)");
     return addToTrack (given, { analysis, std::nullopt, std::nullopt, std::nullopt });
 }
 
@@ -172,7 +177,7 @@ WriteResult addToTrack (const juce::File& given, const TrackAdditions& additions
 {
     if (additions.empty())
         return failure ("nothing to add to " + given.getFullPathName()
-                        + " (give a waveform, section features, a stem source, a grid method or tags)");
+                        + " (give a waveform, section features, levels, a stem source, a grid method or tags)");
     auto data = openTrack (resolvedTarget (given)).data;
     if (additions.stemSource)
         data.stemSource = additions.stemSource;
@@ -291,6 +296,9 @@ namespace
         const auto isWaveform = [] (const Attachment& a) { return a.filename == waveformAttachment; };
         const auto hadWaveform = std::any_of (attachments.begin(), attachments.end(), isWaveform);
         attachments.erase (std::remove_if (attachments.begin(), attachments.end(), isWaveform), attachments.end());
+        // The levels are of the stems the file held before (none): they cannot stay either.
+        const auto isLevels = [] (const Attachment& a) { return a.filename == levelsAttachment; };
+        attachments.erase (std::remove_if (attachments.begin(), attachments.end(), isLevels), attachments.end());
         putAnalysis (request.attachments, attachments);
 
         TemporaryFile temporary (a3mkv);

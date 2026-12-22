@@ -32,10 +32,10 @@ namespace
         "             [--meta meta.json] [--cover F] [--convert RATE/DEPTH]\n"
         "             stems are numbered without gaps; --stemN empty is a silent stem (a file\n"
         "             of that name: ./empty); --no-original needs at least --stem1\n"
-        "             [--waveform waveform.bin] [--features sections.bin]\n"
+        "             [--waveform waveform.bin] [--features sections.bin] [--levels levels.json]\n"
         "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
         "             [--grid-method METHOD] [--tag NAME=VALUE ...]\n"
-        "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin]\n"
+        "  a3t add    FILE [--waveform waveform.bin] [--features sections.bin] [--levels levels.json]\n"
         "             [--stem-source METHOD [--model-set S] [--separator-version V] [--created-at ISO]]\n"
         "             [--grid-method METHOD] [--tag NAME=VALUE ...]   (at least one)\n"
         "             stem source: a3-stem-separator, loose-files, artist-stems, unknown\n"
@@ -154,7 +154,8 @@ namespace
 
     // --- analysis blobs (build, add) -------------------------------------------------------------
 
-    // --waveform and --features: blob files in the format's own layout (README), checked as they are read.
+    // --waveform and --features: blob files in the format's own layout (README), checked as they are read;
+    // --levels: a levels document (a JSON object), stored as it is.
     juce::String loadAnalysis (const Options& options, a3t::AnalysisAttachments& analysis)
     {
         if (options.has ("--waveform"))
@@ -172,6 +173,13 @@ namespace
             if (! file.loadFileAsData (bytes) || ! (analysis.sections = a3t::decodeSectionFeatures (bytes)))
                 return "--features: " + file.getFullPathName() + " is not a sections.bin of version "
                        + juce::String (a3t::sectionsVersion);
+        }
+        if (options.has ("--levels"))
+        {
+            const auto file = fileArg (options.value ("--levels"));
+            juce::MemoryBlock bytes;
+            if (! file.loadFileAsData (bytes) || ! (analysis.levels = a3t::decodeLevels (bytes)))
+                return "--levels: " + file.getFullPathName() + " is not a JSON object within the levels limits";
         }
         return {};
     }
@@ -326,7 +334,7 @@ namespace
     // --stem1 .. --stem16, then the flags of the rest of build.
     juce::StringArray buildValueFlags()
     {
-        juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert", "--waveform", "--features" };
+        juce::StringArray flags { "--original", "--meta", "--out", "--cover", "--convert", "--waveform", "--features", "--levels" };
         flags.addArray (provenanceFlags);
         for (int s = 1; s <= a3t::maxStems; ++s)
             flags.add (stemFlag (s));
@@ -491,13 +499,13 @@ namespace
 
     int add (const juce::StringArray& args)
     {
-        juce::StringArray valueFlags { "--waveform", "--features" };
+        juce::StringArray valueFlags { "--waveform", "--features", "--levels" };
         valueFlags.addArray (provenanceFlags);
         const auto options = parseOptions (args, valueFlags, {}, { tagFlag });
         if (options.error.isNotEmpty() || options.positional.size() != 1)
             return usageError (options.error.isNotEmpty() ? options.error : "add takes one FILE");
-        if (! hasAny (options, { "--waveform", "--features", "--stem-source", "--grid-method", tagFlag }))
-            return usageError ("add needs --waveform, --features, --stem-source, --grid-method or --tag");
+        if (! hasAny (options, { "--waveform", "--features", "--levels", "--stem-source", "--grid-method", tagFlag }))
+            return usageError ("add needs --waveform, --features, --levels, --stem-source, --grid-method or --tag");
         Provenance provenance;
         if (const auto error = parseProvenance (options, provenance); error.isNotEmpty())
             return usageError (error);
@@ -555,6 +563,7 @@ namespace
             std::cout << "original: " << (opened.data.track.audio.source == a3t::noOriginalSource ? "none" : "yes") << "\n"
                       << pointerLine ("waveform", opened.data.analysis.waveform) << "\n"
                       << pointerLine ("sections", opened.data.analysis.sections) << "\n"
+                      << pointerLine ("levels", opened.data.analysis.levels) << "\n"
                       << "tags: " << (juce::int64) opened.data.track.tags.size() << "\n";
         std::cout
                   << "rate: " << opened.layout.sampleRate << "\n"
